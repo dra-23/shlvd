@@ -44,18 +44,51 @@ function normalizeOLBook(doc) {
 
 // ── Deduplication fingerprint ─────────────────────────────────────────────────
 
-function fingerprint(book) {
+/** Title + author key for spotting the same book across sources */
+export function fingerprint(book) {
   const t = (book.title || '').toLowerCase().replace(/[^a-z0-9]/g, '').substring(0, 20)
   const a = (book.author || '').toLowerCase().replace(/[^a-z0-9]/g, '').substring(0, 12)
   return `${t}|${a}`
 }
 
+// ── Reading the query ────────────────────────────────────────────────────────
+
+/** "978-0-14-312755-0" → "9780143127550"; null unless it's a valid ISBN-10/13 */
+export function parseIsbn(query) {
+  const s = String(query).replace(/[\s-]/g, '').toUpperCase()
+  if (/^\d{13}$/.test(s)) {
+    const sum = [...s].reduce((t, d, i) => t + Number(d) * (i % 2 ? 3 : 1), 0)
+    return sum % 10 === 0 ? s : null
+  }
+  if (/^\d{9}[\dX]$/.test(s)) {
+    const sum = [...s].reduce((t, d, i) => t + (d === 'X' ? 10 : Number(d)) * (10 - i), 0)
+    return sum % 11 === 0 ? s : null
+  }
+  return null
+}
+
+/**
+ * What kind of search the user typed:
+ *   { isbn }                  "9780143127550"
+ *   { title, author, text }   "Where Bones Sleep by Loreth White"
+ *   { text }                  anything else
+ * A "by" can also be part of a title ("Stand by Me"), so `text` always keeps
+ * the query exactly as typed for the searches that don't trust the split.
+ */
+export function parseQuery(query) {
+  const q = String(query).trim()
+  const isbn = parseIsbn(q)
+  if (isbn) return { isbn }
+  const by = q.match(/^(.+?)\s+by\s+(.+)$/i)
+  if (by) return { title: by[1].trim(), author: by[2].trim(), text: q }
+  return { text: q }
+}
+
 // ── Individual API fetchers ───────────────────────────────────────────────────
 
-/** Google Books only (no Open Library merge) */
-export async function searchGoogle(query) {
+async function fetchGoogle(q, maxResults = 20) {
   const key = BOOKS_API_KEY ? `&key=${BOOKS_API_KEY}` : ''
-  const url = `${GOOGLE_BASE}?q=${encodeURIComponent(query)}&maxResults=20&printType=books${key}`
+  const url = `${GOOGLE_BASE}?q=${encodeURIComponent(q)}&maxResults=${maxResults}&printType=books${key}`
   const res = await fetch(url)
   if (!res.ok) {
     const err = new Error('Books API error')
@@ -66,37 +99,54 @@ export async function searchGoogle(query) {
   return (data.items || []).map(normalizeGoogleBook)
 }
 
-async function searchOpenLibrary(query) {
-  const url = `${OL_SEARCH}?q=${encodeURIComponent(query)}&limit=15&fields=key,title,author_name,cover_i,number_of_pages_median,first_publish_year,subject`
-  const res = await fetch(url)
+/** Google Books only (no Open Library merge) */
+export const searchGoogle = query => fetchGoogle(query)
+
+const OL_FIELDS = 'key,title,author_name,cover_i,number_of_pages_median,first_publish_year,subject'
+
+async function fetchOpenLibrary(params) {
+  const qs = new URLSearchParams({ ...params, limit: '15', fields: OL_FIELDS })
+  const res = await fetch(`${OL_SEARCH}?${qs}`)
   if (!res.ok) throw new Error('Open Library error')
   const data = await res.json()
   return (data.docs || []).map(normalizeOLBook)
 }
 
+/**
+ * Google Books, using its field filters when the query says what it is.
+ * A "title by author" search falls back to the query as typed when the
+ * targeted one finds nothing (the split may be wrong, and Google's field
+ * matching is strict). Only one call when it works — the daily quota is small.
+ */
+async function googleFor(parsed) {
+  if (parsed.isbn) return fetchGoogle(`isbn:${parsed.isbn}`, 10)
+  if (parsed.title) {
+    const hits = await fetchGoogle(`intitle:${parsed.title} inauthor:${parsed.author}`)
+    return hits.length ? hits : fetchGoogle(parsed.text)
+  }
+  return fetchGoogle(parsed.text)
+}
+
+/** Open Library has no quota, so a "title by author" search runs both ways */
+async function openLibraryFor(parsed) {
+  if (parsed.isbn) return fetchOpenLibrary({ q: `isbn:${parsed.isbn}` })
+  if (parsed.title) {
+    const [targeted, plain] = await Promise.allSettled([
+      fetchOpenLibrary({ title: parsed.title, author: parsed.author }),
+      fetchOpenLibrary({ q: parsed.text }),
+    ])
+    if (targeted.status === 'rejected' && plain.status === 'rejected') throw plain.reason
+    return mergeResults(
+      targeted.status === 'fulfilled' ? targeted.value : [],
+      plain.status === 'fulfilled' ? plain.value : [])
+  }
+  return fetchOpenLibrary({ q: parsed.text })
+}
+
 // ── Public API ────────────────────────────────────────────────────────────────
 
-/**
- * Search both Google Books and Open Library in parallel.
- * Google Books results come first; Open Library fills in unique titles.
- * Throws only if both sources fail.
- */
-export const searchBooks = async (query) => {
-  if (!query.trim()) return []
-
-  const [googleResult, olResult] = await Promise.allSettled([
-    searchGoogle(query),
-    searchOpenLibrary(query),
-  ])
-
-  if (googleResult.status === 'rejected' && olResult.status === 'rejected') {
-    throw googleResult.reason
-  }
-
-  const google = googleResult.status === 'fulfilled' ? googleResult.value : []
-  const ol     = olResult.status  === 'fulfilled' ? olResult.value  : []
-
-  // Deduplicate: Google Books takes priority
+/** Google Books results first; Open Library adds only titles Google lacks */
+export function mergeResults(google, ol) {
   const seen = new Set(google.map(fingerprint))
   const uniqueOL = ol.filter(b => {
     const fp = fingerprint(b)
@@ -104,8 +154,36 @@ export const searchBooks = async (query) => {
     seen.add(fp)
     return true
   })
-
   return [...google, ...uniqueOL]
+}
+
+/**
+ * Search Google Books and Open Library in parallel.
+ * Returns { books, failed } — `failed` names any source that didn't answer,
+ * so the UI can say results may be incomplete. Throws only if both fail.
+ */
+export const searchBooks = async (query) => {
+  if (!query.trim()) return { books: [], failed: [] }
+  const parsed = parseQuery(query)
+
+  const [googleResult, olResult] = await Promise.allSettled([
+    googleFor(parsed),
+    openLibraryFor(parsed),
+  ])
+
+  if (googleResult.status === 'rejected' && olResult.status === 'rejected') {
+    throw googleResult.reason
+  }
+  if (googleResult.status === 'rejected') console.warn('Google Books failed:', googleResult.reason)
+  if (olResult.status === 'rejected') console.warn('Open Library failed:', olResult.reason)
+
+  const failed = []
+  if (googleResult.status === 'rejected') failed.push('google')
+  if (olResult.status === 'rejected') failed.push('openlibrary')
+
+  const google = googleResult.status === 'fulfilled' ? googleResult.value : []
+  const ol     = olResult.status  === 'fulfilled' ? olResult.value  : []
+  return { books: mergeResults(google, ol), failed }
 }
 
 /**

@@ -1,11 +1,12 @@
 import { esc } from '../escape.js'
-import { searchBooks } from '../books-api.js'
-import { getBook } from '../db.js'
+import { searchBooks, parseQuery, fingerprint } from '../books-api.js'
+import { watchAllBooks } from '../db.js'
 import { openBookDetail, openManualAdd } from './book-detail.js'
 import { avatarButtonHTML, wireTopBar } from './topbar.js'
 import { mountForYou } from './for-you.js'
+import { SHELF_BADGE } from './shelves.js'
 
-const SHELF_BADGE = { want: 'Want', reading: 'Reading', read: 'Read' }
+const SOURCE_NAMES = { google: 'Google Books', openlibrary: 'Open Library' }
 
 export function renderSearch(container) {
   container.innerHTML = `
@@ -46,12 +47,19 @@ export function renderSearch(container) {
   `
 
   wireTopBar(container)
-  const input   = container.querySelector('#search-input')
+  const input    = container.querySelector('#search-input')
   const clearBtn = container.querySelector('#clear-btn')
-  const results = container.querySelector('#search-results')
+  const results  = container.querySelector('#search-results')
 
+  // What's on screen. `catalog` is null (nothing asked yet), 'loading',
+  // 'error', 'ratelimit', or { books, failed } from searchBooks.
+  let query = ''
+  let catalog = null
+  let library = null          // every saved book, kept live
+  let searchSeq = 0           // ignore answers to searches that were replaced
   let debounceTimer = null
   let forYou = null
+
   const showForYou = () => {
     forYou?.()
     results.innerHTML = '<div id="for-you"></div>'
@@ -59,91 +67,157 @@ export function renderSearch(container) {
   }
   const hideForYou = () => { forYou?.(); forYou = null }
 
+  const render = () => {
+    if (!query) return
+    // One letter would match most of the library
+    const mine = query.length >= 2 ? matchLibrary(library || [], query) : []
+    const mineIds = new Set(mine.map(b => b.id))
+    results.innerHTML = librarySectionHTML(mine) + catalogSectionHTML(catalog, library, mineIds, query, mine.length)
+
+    results.querySelectorAll('.search-result[data-lib-id]').forEach(row => {
+      row.addEventListener('click', () => {
+        const book = library?.find(b => b.id === row.dataset.libId)
+        if (book) openBookDetail(book, book.shelf, null)
+      })
+    })
+    results.querySelectorAll('.search-result[data-cat-index]').forEach(row => {
+      row.addEventListener('click', () => {
+        const book = catalog.books[Number(row.dataset.catIndex)]
+        const saved = savedCopy(book, library)
+        // Saved books open as saved (with notes, rating…); the library
+        // listener redraws the badges after an add, so no re-search is needed
+        if (saved) openBookDetail(saved, saved.shelf, null)
+        else openBookDetail(book, null, null)
+      })
+    })
+  }
+
+  const runSearch = async (q) => {
+    const seq = ++searchSeq
+    try {
+      const res = await searchBooks(q)
+      if (seq !== searchSeq) return
+      catalog = res
+    } catch (err) {
+      if (seq !== searchSeq) return
+      console.error('Books API error:', err)
+      catalog = err.status === 429 ? 'ratelimit' : 'error'
+    }
+    render()
+  }
+
+  const unsubLibrary = watchAllBooks(books => { library = books; render() })
+
   input.addEventListener('input', () => {
     const q = input.value.trim()
     clearBtn.style.display = q ? 'flex' : 'none'
-
     clearTimeout(debounceTimer)
+    searchSeq++   // drop any search still in flight
+
+    query = q
     if (!q) {
+      catalog = null
       showForYou()
       return
     }
     hideForYou()
-    if (q.length < 3) return  // wait for at least 3 characters
 
-    results.innerHTML = loadingHTML()
-    debounceTimer = setTimeout(() => doSearch(q, results), 900)
+    // Your own books show as you type; the catalogs wait for 3 characters
+    // and a pause, to stay well inside the Books API rate limit
+    catalog = q.length < 3 ? null : 'loading'
+    render()
+    if (q.length >= 3) debounceTimer = setTimeout(() => runSearch(q), 900)
   })
 
   clearBtn.addEventListener('click', () => {
     input.value = ''
-    clearBtn.style.display = 'none'
-    showForYou()
+    input.dispatchEvent(new Event('input'))
     input.focus()
   })
 
   showForYou()
 
-  // Manual add
-  container.querySelector('#manual-add-btn').addEventListener('click', () => {
-    openManualAdd(() => {
-      // Refresh badges after a manual add
-      const q = input.value.trim()
-      if (q.length >= 3) {
-        results.innerHTML = loadingHTML()
-        setTimeout(() => doSearch(q, results), 300)
-      }
-    })
-  })
+  // Manual add — the library listener shows the new book straight away
+  container.querySelector('#manual-add-btn').addEventListener('click', () => openManualAdd(() => {}))
 
-  // Stop the For you feed's library listener when leaving the tab
-  return () => { hideForYou(); clearTimeout(debounceTimer) }
+  // Stop the listeners when leaving the tab
+  return () => { hideForYou(); unsubLibrary(); clearTimeout(debounceTimer); searchSeq++ }
 }
 
-async function doSearch(query, resultsEl) {
-  let books
-  try {
-    books = await searchBooks(query)
-  } catch (err) {
-    console.error('Books API error:', err)
-    resultsEl.innerHTML = err.status === 429 ? rateLimitHTML() : errorHTML()
-    return
-  }
+// ── Your library ─────────────────────────────────────────────────────────────
 
-  if (!books.length) {
-    resultsEl.innerHTML = noResultsHTML(query)
-    return
-  }
+/** Lowercase, accents removed, punctuation as spaces: "Brontë's" → "bronte s" */
+const fold = s => String(s || '')
+  .normalize('NFD').replace(/[\u0300-\u036f]/g, '')
+  .toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim()
 
-  // Check which books are already on a shelf (non-fatal if Firestore fails)
-  const withShelf = await Promise.all(
-    books.map(async b => {
-      try {
-        const saved = await getBook(b.googleBooksId)
-        return { ...b, existingShelf: saved?.shelf || null }
-      } catch {
-        return { ...b, existingShelf: null }
-      }
-    })
-  )
+const words = s => fold(s).split(' ').filter(Boolean)
 
-  resultsEl.innerHTML = withShelf.map(b => resultRowHTML(b)).join('')
+/**
+ * Saved books matching the query. Every word must appear in the title,
+ * author or series; "title by author" checks each part against its field.
+ * Best matches first: title starts with the query, then title contains it.
+ */
+export function matchLibrary(books, q) {
+  const parsed = parseQuery(q)
+  if (parsed.isbn) return []   // saved books don't store an ISBN
+  const has = (field, part) => words(part).every(w => fold(field).includes(w))
 
-  resultsEl.querySelectorAll('.search-result').forEach((row, i) => {
-    row.addEventListener('click', () => {
-      openBookDetail(
-        withShelf[i],
-        withShelf[i].existingShelf,
-        () => {
-          resultsEl.innerHTML = loadingHTML()
-          setTimeout(() => doSearch(query, resultsEl), 300)
-        }
-      )
-    })
-  })
+  const hits = books.filter(b => parsed.title
+    ? has(b.title, parsed.title) && has(b.author, parsed.author)
+    : has(`${b.title} ${b.author} ${b.series}`, parsed.text))
+
+  const fq = fold(parsed.title || parsed.text)
+  const rank = b => fold(b.title).startsWith(fq) ? 0 : fold(b.title).includes(fq) ? 1 : 2
+  return hits.sort((a, b) => rank(a) - rank(b) || a.title.localeCompare(b.title)).slice(0, 20)
 }
 
-function resultRowHTML(book) {
+/** The saved copy of a catalog result: same ID, or same title and author */
+function savedCopy(book, library) {
+  if (!library) return null
+  const fp = fingerprint(book)
+  return library.find(b => b.id === book.googleBooksId) || library.find(b => fingerprint(b) === fp) || null
+}
+
+function librarySectionHTML(mine) {
+  if (!mine.length) return ''
+  return `
+    <div class="search-section-label">In your library</div>
+    ${mine.map(b => resultRowHTML({ ...b, existingShelf: b.shelf }, `data-lib-id="${esc(b.id)}"`)).join('')}
+  `
+}
+
+// ── Book catalogs ────────────────────────────────────────────────────────────
+
+function catalogSectionHTML(catalog, library, mineIds, query, mineCount) {
+  if (!catalog) return mineCount ? '' : typeMoreHTML()
+  const label = mineCount ? '<div class="search-section-label">More books</div>' : ''
+  if (catalog === 'loading')   return label + loadingHTML(mineCount ? 3 : 5)
+  if (catalog === 'error')     return label + errorHTML()
+  if (catalog === 'ratelimit') return label + rateLimitHTML()
+
+  // Skip books already listed above under "In your library"
+  const rows = catalog.books
+    .map((b, i) => ({ b, i, saved: savedCopy(b, library) }))
+    .filter(r => !(r.saved && mineIds.has(r.saved.id)))
+
+  const missing = catalog.failed.length
+    ? `<div class="search-partial-note">
+         <span class="material-symbols-rounded">info</span>
+         ${catalog.failed.map(f => SOURCE_NAMES[f]).join(' and ')} didn't respond, so some books may be missing. Try again in a moment.
+       </div>`
+    : ''
+
+  if (!rows.length) {
+    return mineCount
+      ? `${missing}<div class="search-partial-note">No other matches in Google Books or Open Library.</div>`
+      : missing + noResultsHTML(query)
+  }
+  return label + rows.map(({ b, i, saved }) =>
+    resultRowHTML({ ...b, existingShelf: saved?.shelf || null }, `data-cat-index="${i}"`)).join('') + missing
+}
+
+function resultRowHTML(book, attrs = '') {
   const coverHTML = book.thumbnail
     ? `<img src="${esc(book.thumbnail)}" alt="${esc(book.title)}" loading="lazy" />`
     : ''
@@ -153,7 +227,7 @@ function resultRowHTML(book) {
     : `<span class="material-symbols-rounded" style="color:var(--md-on-surface-variant);font-size:20px">add</span>`
 
   return `
-    <div class="search-result">
+    <div class="search-result" ${attrs}>
       <div class="search-result-cover">${coverHTML}</div>
       <div class="search-result-info">
         <div class="search-result-title">${esc(book.title)}</div>
@@ -168,18 +242,18 @@ function resultRowHTML(book) {
   `
 }
 
-function emptyPrompt() {
+function typeMoreHTML() {
   return `
     <div class="empty-state" style="padding-top:48px;">
       <span class="material-symbols-rounded">search</span>
-      <div class="empty-state-title">Find your next read</div>
-      <div class="empty-state-body">Search by title, author, or ISBN to add books to your shelves.</div>
+      <div class="empty-state-title">Keep typing…</div>
+      <div class="empty-state-body">Book catalogs are searched from 3 characters.</div>
     </div>
   `
 }
 
-function loadingHTML() {
-  return Array.from({ length: 5 }, () => `
+function loadingHTML(count = 5) {
+  return Array.from({ length: count }, () => `
     <div class="search-result">
       <div class="search-result-cover skeleton"></div>
       <div style="flex:1;display:flex;flex-direction:column;gap:8px;">
@@ -195,7 +269,7 @@ function noResultsHTML(query) {
     <div class="empty-state">
       <span class="material-symbols-rounded">sentiment_dissatisfied</span>
       <div class="empty-state-title">No results for "${esc(query)}"</div>
-      <div class="empty-state-body">Try a different title or author name.</div>
+      <div class="empty-state-body">Try <b>title by author</b> (e.g. "Circe by Madeline Miller") or the ISBN from the back cover. Still missing? Add it manually below.</div>
     </div>
   `
 }
