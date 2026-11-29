@@ -157,6 +157,79 @@ export function mergeResults(google, ol) {
   return [...google, ...uniqueOL]
 }
 
+/** Lowercase, accents removed, punctuation as spaces: "Brontë's" → "bronte s" */
+export const fold = s => String(s || '')
+  .normalize('NFD').replace(/[\u0300-\u036f]/g, '')
+  .toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim()
+
+const words = s => fold(s).split(' ').filter(Boolean)
+
+// Small words that shouldn't decide a match on their own
+const FILLER = new Set(['the', 'a', 'an', 'of', 'and', 'in', 'on', 'to', 'by'])
+
+/**
+ * Share of the query's words found in `field` (0–1). The last word may be
+ * half-typed, so it also counts when a word in the field starts with it.
+ */
+function coverage(field, queryWords) {
+  const want = queryWords.filter(w => !FILLER.has(w))
+  const ws = want.length ? want : queryWords
+  if (!ws.length) return 0
+  const have = words(field)
+  const hit = (w, i) => have.includes(w) || (i === ws.length - 1 && have.some(h => h.startsWith(w)))
+  return ws.filter(hit).length / ws.length
+}
+
+/** How well a result matches the search; higher is better */
+function matchScore(book, parsed) {
+  if (parsed.isbn) return 0   // an ISBN lookup is already exact
+  let score = 0
+  if (parsed.title) {
+    score += 60 * coverage(book.title, words(parsed.title))
+    score += 40 * coverage(book.author, words(parsed.author))
+    if (titleKey(book.title) === titleKey(parsed.title)) score += 40
+  } else {
+    const q = words(parsed.text)
+    score += 50 * coverage(`${book.title} ${book.author}`, q)
+    score += 30 * coverage(book.title, q)
+    if (titleKey(book.title) === titleKey(parsed.text)) score += 40
+    else if (fold(book.title).startsWith(fold(parsed.text))) score += 15
+  }
+  // Prefer complete listings
+  if (book.thumbnail) score += 6
+  if (book.author && book.author !== 'Unknown author') score += 4
+  if (book.language && book.language !== 'en') score -= 8
+  return score
+}
+
+/** One listing per book: same title (ignoring subtitles) and first author */
+const editionKey = b => `${titleKey(b.title)}|${fold(String(b.author).split(',')[0])}`
+
+/**
+ * Best matches first, without study guides, summaries and box sets
+ * (unless that's what was searched for), and one listing per book
+ * instead of every edition. Ties keep the catalogs' own order.
+ */
+export function rankResults(books, query) {
+  const parsed = parseQuery(query)
+  const wantsJunk = isJunkTitle(query) || isJunkAuthor(query)
+  const clean = wantsJunk ? books : books.filter(b => !isJunkTitle(b.title) && !isJunkAuthor(b.author))
+  const pool = clean.length ? clean : books   // never hide everything
+
+  const seen = new Set()
+  return pool
+    .map((b, i) => ({ b, i, score: matchScore(b, parsed) }))
+    .sort((x, y) => y.score - x.score || x.i - y.i)
+    .map(r => r.b)
+    .filter(b => {
+      if (!titleKey(b.title)) return true   // nothing to compare on
+      const k = editionKey(b)
+      if (seen.has(k)) return false
+      seen.add(k)
+      return true
+    })
+}
+
 /**
  * Search Google Books and Open Library in parallel.
  * Returns { books, failed } — `failed` names any source that didn't answer,
@@ -183,7 +256,7 @@ export const searchBooks = async (query) => {
 
   const google = googleResult.status === 'fulfilled' ? googleResult.value : []
   const ol     = olResult.status  === 'fulfilled' ? olResult.value  : []
-  return { books: mergeResults(google, ol), failed }
+  return { books: rankResults(mergeResults(google, ol), query), failed }
 }
 
 /**
@@ -202,7 +275,11 @@ export const getBookById = async (volumeId) => {
  * and placeholder listings publishers create before a book has a title.
  */
 export const isJunkTitle = title =>
-  /\b(summary|study guide|analysis|workbook|box\s?set|boxed\s+set|collection|books?\s+\d+\s*[-–]\s*\d+|\d+\s+books?\b|bundle|sampler|excerpt|graphic novel|untitled|unti|tbd|tba)\b|\bintl\/|\/e$/i.test(String(title))
+  /\b(summary|study guide|analysis|workbook|box\s?set|boxed\s+set|collection|books?\s+\d+\s*[-–]\s*\d+|\d+\s+books?\b|bundle|sampler|excerpt|graphic novel|untitled|unti|tbd|tba|sparknotes|cliffs?\s?notes|quicklet|conversation starters|reading group guide|discussion (guide|questions)|key takeaways|trivia)\b|\bintl\/|\/e$/i.test(String(title))
+
+/** Publishers of summaries and study guides that Google lists as the author */
+const isJunkAuthor = author =>
+  /\b(supersummary|bookrags|instaread|worth books|bright summaries|dailybooks|sparknotes|cliffsnotes|quickread|readtrepreneur|book ?club|summary|study guides?)\b/i.test(String(author))
 
 /**
  * Books by an author from Google Books, newest first. Google lists the same

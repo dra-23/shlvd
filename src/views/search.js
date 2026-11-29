@@ -1,5 +1,5 @@
 import { esc } from '../escape.js'
-import { searchBooks, parseQuery, fingerprint } from '../books-api.js'
+import { searchBooks, parseQuery, fingerprint, fold } from '../books-api.js'
 import { watchAllBooks } from '../db.js'
 import { openBookDetail, openManualAdd } from './book-detail.js'
 import { avatarButtonHTML, wireTopBar } from './topbar.js'
@@ -145,11 +145,6 @@ export function renderSearch(container) {
 }
 
 // ── Your library ─────────────────────────────────────────────────────────────
-
-/** Lowercase, accents removed, punctuation as spaces: "Brontë's" → "bronte s" */
-const fold = s => String(s || '')
-  .normalize('NFD').replace(/[\u0300-\u036f]/g, '')
-  .toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim()
 
 const words = s => fold(s).split(' ').filter(Boolean)
 
