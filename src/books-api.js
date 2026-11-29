@@ -2,6 +2,7 @@ import { BOOKS_API_KEY } from './config.js'
 
 const GOOGLE_BASE = 'https://www.googleapis.com/books/v1/volumes'
 const OL_SEARCH   = 'https://openlibrary.org/search.json'
+const APPLE_BASE  = 'https://itunes.apple.com'
 
 // ── Normalizers ──────────────────────────────────────────────────────────────
 
@@ -39,6 +40,21 @@ function normalizeOLBook(doc) {
     description: '',
     publishedDate: doc.first_publish_year?.toString() || '',
     categories: (doc.subject || []).slice(0, 3),
+  }
+}
+
+function normalizeAppleBook(item) {
+  return {
+    googleBooksId: `ab_${item.trackId}`,
+    source: 'apple',
+    title: item.trackName || 'Untitled',
+    author: item.artistName || 'Unknown author',
+    // Apple serves any size from the same URL; 600px is sharp on phones
+    thumbnail: (item.artworkUrl100 || item.artworkUrl60 || '').replace(/\/\d+x\d+bb\./, '/600x600bb.'),
+    pageCount: 0,
+    description: item.description || '',   // HTML; the detail sheet sanitizes it
+    publishedDate: (item.releaseDate || '').substring(0, 10),
+    categories: (item.genres || []).filter(g => g !== 'Books'),
   }
 }
 
@@ -113,6 +129,55 @@ async function fetchOpenLibrary(params) {
 }
 
 /**
+ * Apple's iTunes Search API (Apple Books ebooks). Free, no key. If the
+ * browser blocks the request (CORS), the API's JSONP mode is used instead,
+ * and remembered for the rest of the visit.
+ */
+let appleUseJsonp = false
+
+function appleJsonp(url) {
+  return new Promise((resolve, reject) => {
+    const cb = `__shlvdApple${Date.now()}${Math.floor(Math.random() * 1e6)}`
+    const script = document.createElement('script')
+    const done = () => { delete window[cb]; script.remove(); clearTimeout(timer) }
+    const timer = setTimeout(() => { done(); reject(new Error('Apple Books timed out')) }, 8000)
+    window[cb] = data => { done(); resolve(data) }
+    script.onerror = () => { done(); reject(new Error('Apple Books error')) }
+    script.src = `${url}&callback=${cb}`
+    document.head.appendChild(script)
+  })
+}
+
+async function fetchApple(path, params) {
+  const url = `${APPLE_BASE}/${path}?${new URLSearchParams(params)}`
+  let data
+  if (!appleUseJsonp) {
+    try {
+      const res = await fetch(url)
+      if (!res.ok) {
+        const err = new Error('Apple Books error')
+        err.status = res.status
+        throw err
+      }
+      data = await res.json()
+    } catch (err) {
+      // A TypeError means the request never got an answer the page may
+      // read (blocked or offline); an HTTP error is a real answer
+      if (!(err instanceof TypeError) || typeof document === 'undefined') throw err
+      appleUseJsonp = true
+    }
+  }
+  if (!data) data = await appleJsonp(url)
+  return (data.results || []).filter(r => r.trackId && r.trackName).map(normalizeAppleBook)
+}
+
+function appleFor(parsed) {
+  if (parsed.isbn) return fetchApple('lookup', { isbn: parsed.isbn })
+  const term = parsed.title ? `${parsed.title} ${parsed.author}` : parsed.text
+  return fetchApple('search', { term, media: 'ebook', entity: 'ebook', limit: '20' })
+}
+
+/**
  * Google Books, using its field filters when the query says what it is.
  * A "title by author" search falls back to the query as typed when the
  * targeted one finds nothing (the split may be wrong, and Google's field
@@ -145,16 +210,19 @@ async function openLibraryFor(parsed) {
 
 // ── Public API ────────────────────────────────────────────────────────────────
 
-/** Google Books results first; Open Library adds only titles Google lacks */
-export function mergeResults(google, ol) {
-  const seen = new Set(google.map(fingerprint))
-  const uniqueOL = ol.filter(b => {
+/**
+ * Combine result lists, earlier lists first. A later list adds only books
+ * the earlier ones lack (same title and author), so Google Books' listing
+ * wins over Apple's, and Apple's over Open Library's.
+ */
+export function mergeResults(...lists) {
+  const seen = new Set()
+  return lists.flat().filter(b => {
     const fp = fingerprint(b)
     if (seen.has(fp)) return false
     seen.add(fp)
     return true
   })
-  return [...google, ...uniqueOL]
 }
 
 /** Lowercase, accents removed, punctuation as spaces: "Brontë's" → "bronte s" */
@@ -230,33 +298,35 @@ export function rankResults(books, query) {
     })
 }
 
+const SOURCES = [
+  ['google', googleFor],
+  ['apple', appleFor],
+  ['openlibrary', openLibraryFor],
+]
+
 /**
- * Search Google Books and Open Library in parallel.
+ * Search Google Books, Apple Books and Open Library in parallel.
  * Returns { books, failed } — `failed` names any source that didn't answer,
- * so the UI can say results may be incomplete. Throws only if both fail.
+ * so the UI can say results may be incomplete. Throws only if all fail
+ * (with Google's error, so its rate-limit message still shows).
  */
 export const searchBooks = async (query) => {
   if (!query.trim()) return { books: [], failed: [] }
   const parsed = parseQuery(query)
 
-  const [googleResult, olResult] = await Promise.allSettled([
-    googleFor(parsed),
-    openLibraryFor(parsed),
-  ])
+  const results = await Promise.allSettled(SOURCES.map(([, search]) => search(parsed)))
 
-  if (googleResult.status === 'rejected' && olResult.status === 'rejected') {
-    throw googleResult.reason
-  }
-  if (googleResult.status === 'rejected') console.warn('Google Books failed:', googleResult.reason)
-  if (olResult.status === 'rejected') console.warn('Open Library failed:', olResult.reason)
+  if (results.every(r => r.status === 'rejected')) throw results[0].reason
 
   const failed = []
-  if (googleResult.status === 'rejected') failed.push('google')
-  if (olResult.status === 'rejected') failed.push('openlibrary')
+  results.forEach((r, i) => {
+    if (r.status === 'fulfilled') return
+    console.warn(`${SOURCES[i][0]} search failed:`, r.reason)
+    failed.push(SOURCES[i][0])
+  })
 
-  const google = googleResult.status === 'fulfilled' ? googleResult.value : []
-  const ol     = olResult.status  === 'fulfilled' ? olResult.value  : []
-  return { books: rankResults(mergeResults(google, ol), query), failed }
+  const lists = results.map(r => r.status === 'fulfilled' ? r.value : [])
+  return { books: rankResults(mergeResults(...lists), query), failed }
 }
 
 /**

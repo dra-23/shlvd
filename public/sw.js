@@ -1,4 +1,4 @@
-const CACHE = 'shlvd-v5'
+const CACHE = 'shlvd-v6'
 
 // Google Fonts responses are opaque (no-cors) but safe to cache — without
 // them the icons render as plain words when offline
@@ -32,6 +32,8 @@ self.addEventListener('fetch', e => {
     url.includes('wikipedia.org/w/api.php') ||
     url.includes('openlibrary.org/search/') ||
     url.includes('openlibrary.org/authors/') ||
+    // Apple Books search: results change, and JSONP callbacks are one-off
+    url.includes('itunes.apple.com/') ||
     // Share-card covers: only fetched while making an image
     url.includes('wsrv.nl')
   ) return

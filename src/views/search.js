@@ -6,7 +6,7 @@ import { avatarButtonHTML, wireTopBar } from './topbar.js'
 import { mountForYou } from './for-you.js'
 import { SHELF_BADGE } from './shelves.js'
 
-const SOURCE_NAMES = { google: 'Google Books', openlibrary: 'Open Library' }
+const SOURCE_NAMES = { google: 'Google Books', apple: 'Apple Books', openlibrary: 'Open Library' }
 
 export function renderSearch(container) {
   container.innerHTML = `
@@ -205,7 +205,7 @@ function catalogSectionHTML(catalog, library, mineIds, query, mineCount) {
 
   if (!rows.length) {
     return mineCount
-      ? `${missing}<div class="search-partial-note">No other matches in Google Books or Open Library.</div>`
+      ? `${missing}<div class="search-partial-note">No other matches in Google Books, Apple Books or Open Library.</div>`
       : missing + noResultsHTML(query)
   }
   return label + rows.map(({ b, i, saved }) =>
@@ -229,7 +229,7 @@ function resultRowHTML(book, attrs = '') {
         <div class="search-result-author">${esc(book.author)}</div>
         <div style="display:flex;align-items:center;gap:6px;margin-top:4px;">
           ${book.publishedDate ? `<span class="body-small" style="color:var(--md-on-surface-variant)">${book.publishedDate.substring(0,4)}</span>` : ''}
-          ${book.source === 'openlibrary' ? `<span class="source-badge">Open Library</span>` : ''}
+          ${book.source === 'openlibrary' || book.source === 'apple' ? `<span class="source-badge">${SOURCE_NAMES[book.source]}</span>` : ''}
         </div>
       </div>
       ${badge}
