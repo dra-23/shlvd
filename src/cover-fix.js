@@ -1,9 +1,9 @@
 import { updateBook } from './db.js'
+import { googleFetch, googleSearchUrl } from './books-api.js'
 
 // Finds covers for books whose cover image fails to load, or that have no
 // cover at all, and saves what it finds to the library so it's fixed for good.
 
-const BASE = 'https://www.googleapis.com/books/v1/volumes'
 const MISS_KEY = 'shlvd-cover-misses'
 const MISS_DAYS = 7
 
@@ -73,12 +73,6 @@ async function processQueue() {
 
 async function fixCover({ bookId, title, author, img }) {
   try {
-    let key = ''
-    try {
-      const { BOOKS_API_KEY } = await import('./config.js')
-      if (BOOKS_API_KEY) key = `&key=${BOOKS_API_KEY}`
-    } catch {}
-
     // Drop subtitles and "(Series, #2)" suffixes, which make title search miss
     const cleanTitle = title.replace(/\s*[:(\[].*$/, '').trim()
     const firstAuthor = author.split(/\s*(?:,|&|\band\b)\s*/i)[0] || ''
@@ -89,9 +83,9 @@ async function fixCover({ bookId, title, author, img }) {
 
     let url = ''
     for (const q of queries) {
-      const res = await fetch(`${BASE}?q=${encodeURIComponent(q)}&maxResults=5&printType=books${key}`)
-      if (!res.ok) return // rate limited etc. — try again another session
-      const data = await res.json()
+      let data
+      try { data = await googleFetch(googleSearchUrl(q, 5)) }
+      catch { return } // over the limit etc. — try again another session
       const hit = (data.items || []).find(i => i.volumeInfo?.imageLinks)
       const thumb = hit?.volumeInfo.imageLinks.thumbnail || hit?.volumeInfo.imageLinks.smallThumbnail
       if (thumb) { url = thumb.replace('http://', 'https://'); break }

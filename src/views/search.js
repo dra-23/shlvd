@@ -1,5 +1,5 @@
 import { esc } from '../escape.js'
-import { searchBooks, parseQuery, fingerprint, fold } from '../books-api.js'
+import { searchBooks, cachedSearch, parseQuery, fingerprint, fold } from '../books-api.js'
 import { watchAllBooks } from '../db.js'
 import { openBookDetail, openManualAdd } from './book-detail.js'
 import { avatarButtonHTML, wireTopBar } from './topbar.js'
@@ -131,9 +131,11 @@ export function renderSearch(container) {
 
     // Your own books show as you type; the catalogs wait for 3 characters
     // and a pause, to stay well inside the Books API rate limit
-    catalog = q.length < 3 ? null : 'loading'
+    // A search made in the last day shows at once, without a request
+    const remembered = q.length >= 3 && cachedSearch(q)
+    catalog = q.length < 3 ? null : remembered || 'loading'
     render()
-    if (q.length >= 3) {
+    if (q.length >= 3 && !remembered) {
       if (now) runSearch(q)
       else debounceTimer = setTimeout(() => runSearch(q), 900)
     }
@@ -287,12 +289,12 @@ function catalogSectionHTML(catalog, library, mineIds, query, mineCount) {
     .map((b, i) => ({ b, i, saved: savedCopy(b, library) }))
     .filter(r => !(r.saved && mineIds.has(r.saved.id)))
 
-  const missing = catalog.failed.length
-    ? `<div class="search-partial-note">
-         <span class="material-symbols-rounded">info</span>
-         ${catalog.failed.map(f => SOURCE_NAMES[f]).join(' and ')} didn't respond, so some books may be missing. Try again in a moment.
-       </div>`
-    : ''
+  // Google skipped for its daily limit gets its own explanation
+  const down = catalog.failed.filter(f => !(f === 'google' && catalog.limited))
+  const note = (icon, text) => `<div class="search-partial-note"><span class="material-symbols-rounded">${icon}</span>${text}</div>`
+  const missing =
+    (catalog.limited ? note('hourglass_empty', 'Google Books has reached its lookup limit for now, so these results come from the other catalogs.') : '') +
+    (down.length ? note('info', `${down.map(f => SOURCE_NAMES[f]).join(' and ')} didn't respond, so some books may be missing. Try again in a moment.`) : '')
 
   if (!rows.length) {
     return mineCount
@@ -374,8 +376,8 @@ function rateLimitHTML() {
   return `
     <div class="empty-state">
       <span class="material-symbols-rounded">hourglass_empty</span>
-      <div class="empty-state-title">Too many searches</div>
-      <div class="empty-state-body">Google Books API rate limit hit. Wait a few seconds and try again.</div>
+      <div class="empty-state-title">Search is taking a break</div>
+      <div class="empty-state-body">Google Books has reached its lookup limit and the other catalogs didn't respond. Try again in a little while.</div>
     </div>
   `
 }

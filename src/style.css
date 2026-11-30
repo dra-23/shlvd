@@ -4064,6 +4064,7 @@ button.pf-genre-row { cursor: pointer; }
 .settings-account-text { min-width: 0; }
 .settings-account-name { font-weight: 800; font-size: 1.0625rem; color: var(--md-on-surface); }
 .settings-account-email { font-size: 0.8125rem; color: var(--md-on-surface-variant); overflow: hidden; text-overflow: ellipsis; }
+.settings-version { margin: 24px 4px 8px; text-align: center; font-size: 0.75rem; color: var(--md-on-surface-variant); }
 .settings-label { font-size: 0.75rem; font-weight: 800; color: var(--md-on-surface-variant); margin: 20px 4px 8px; letter-spacing: 0.3px; }
 .settings-group { background: var(--md-surface-container-lowest); border-radius: 20px; box-shadow: var(--md-elevation-1); overflow: hidden; }
 .settings-row {

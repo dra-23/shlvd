@@ -1,4 +1,5 @@
 import { BOOKS_API_KEY } from './config.js'
+import { makeCache } from './api-cache.js'
 
 const GOOGLE_BASE = 'https://www.googleapis.com/books/v1/volumes'
 const OL_SEARCH   = 'https://openlibrary.org/search.json'
@@ -102,16 +103,64 @@ export function parseQuery(query) {
 
 // ── Individual API fetchers ───────────────────────────────────────────────────
 
-async function fetchGoogle(q, maxResults = 20) {
+// ── Google Books quota guard ─────────────────────────────────────────────────
+// The API key has a daily request limit. When Google says it's been reached,
+// stop asking for a while (other catalogs carry on) instead of failing on
+// every search. Remembered across reloads.
+
+const MINUTE = 60_000
+const HOUR = 60 * MINUTE
+const DAY = 24 * HOUR
+const PAUSE_KEY = 'shlvd-google-paused-until'
+let pausedUntil = 0
+
+/** True while Google Books is being skipped after hitting its limit */
+export function googlePaused() {
+  try { pausedUntil = Math.max(pausedUntil, Number(localStorage.getItem(PAUSE_KEY)) || 0) } catch {}
+  return Date.now() < pausedUntil
+}
+
+function pauseGoogle(ms) {
+  pausedUntil = Date.now() + ms
+  try { localStorage.setItem(PAUSE_KEY, String(pausedUntil)) } catch {}
+}
+
+/** Lift the pause (used by tests) */
+export function resetGooglePause() {
+  pausedUntil = 0
+  try { localStorage.removeItem(PAUSE_KEY) } catch {}
+}
+
+const limitError = () => Object.assign(new Error('Google Books limit reached'), { status: 429, limited: true })
+
+/** Volumes search URL with the app's API key */
+export function googleSearchUrl(q, maxResults = 20) {
   const key = BOOKS_API_KEY ? `&key=${BOOKS_API_KEY}` : ''
-  const url = `${GOOGLE_BASE}?q=${encodeURIComponent(q)}&maxResults=${maxResults}&printType=books${key}`
+  return `${GOOGLE_BASE}?q=${encodeURIComponent(q)}&maxResults=${maxResults}&printType=books${key}`
+}
+
+/**
+ * Fetch from Google Books and return the parsed JSON. A quota error pauses
+ * Google: for an hour when the daily limit is hit, otherwise (a burst of
+ * requests) for two minutes. While paused this throws without a request.
+ */
+export async function googleFetch(url) {
+  if (googlePaused()) throw limitError()
   const res = await fetch(url)
-  if (!res.ok) {
-    const err = new Error('Books API error')
-    err.status = res.status
-    throw err
+  if (res.ok) return res.json()
+  let message = ''
+  try { message = (await res.json())?.error?.message || '' } catch {}
+  if (res.status === 429 || (res.status === 403 && /quota|limit/i.test(message))) {
+    pauseGoogle(/per day|daily/i.test(message) ? HOUR : 2 * MINUTE)
+    throw limitError()
   }
-  const data = await res.json()
+  const err = new Error('Books API error')
+  err.status = res.status
+  throw err
+}
+
+async function fetchGoogle(q, maxResults = 20) {
+  const data = await googleFetch(googleSearchUrl(q, maxResults))
   return (data.items || []).map(normalizeGoogleBook)
 }
 
@@ -179,16 +228,13 @@ function appleFor(parsed) {
 
 /**
  * Google Books, using its field filters when the query says what it is.
- * A "title by author" search falls back to the query as typed when the
- * targeted one finds nothing (the split may be wrong, and Google's field
- * matching is strict). Only one call when it works — the daily quota is small.
+ * For "title by author" this is the targeted search only; searchBooks
+ * retries with the query as typed if no catalog finds anything (the split
+ * may be wrong, and Google's field matching is strict).
  */
 async function googleFor(parsed) {
   if (parsed.isbn) return fetchGoogle(`isbn:${parsed.isbn}`, 10)
-  if (parsed.title) {
-    const hits = await fetchGoogle(`intitle:${parsed.title} inauthor:${parsed.author}`)
-    return hits.length ? hits : fetchGoogle(parsed.text)
-  }
+  if (parsed.title) return fetchGoogle(`intitle:${parsed.title} inauthor:${parsed.author}`)
   return fetchGoogle(parsed.text)
 }
 
@@ -304,17 +350,39 @@ const SOURCES = [
   ['openlibrary', openLibraryFor],
 ]
 
+// Searches are remembered for a day, so repeating one (e.g. from recent
+// searches) costs no requests
+const searchCache = makeCache('search', { ttl: DAY, max: 12 })
+const searchKey = query => fold(query)
+
+/** A remembered result for this search, or null */
+export function cachedSearch(query) {
+  const books = searchCache.get(searchKey(query))
+  return books ? { books, failed: [], limited: false } : null
+}
+
 /**
  * Search Google Books, Apple Books and Open Library in parallel.
- * Returns { books, failed } — `failed` names any source that didn't answer,
- * so the UI can say results may be incomplete. Throws only if all fail
- * (with Google's error, so its rate-limit message still shows).
+ * Returns { books, failed, limited } — `failed` names any source that
+ * didn't answer, so the UI can say results may be incomplete, and `limited`
+ * says Google was skipped for its lookup limit. Throws only if all fail
+ * (with Google's error, so the limit message still shows).
  */
 export const searchBooks = async (query) => {
-  if (!query.trim()) return { books: [], failed: [] }
+  if (!query.trim()) return { books: [], failed: [], limited: false }
+  const hit = cachedSearch(query)
+  if (hit) return hit
   const parsed = parseQuery(query)
 
   const results = await Promise.allSettled(SOURCES.map(([, search]) => search(parsed)))
+  const value = r => r.status === 'fulfilled' ? r.value : []
+
+  // "title by author" found nothing anywhere: maybe the "by" belongs to the
+  // title ("Stand by Me"), so give Google the query as typed. Only then —
+  // it costs a second request.
+  if (parsed.title && results[0].status === 'fulfilled' && results.every(r => !value(r).length)) {
+    results[0] = await Promise.allSettled([fetchGoogle(parsed.text)]).then(([r]) => r)
+  }
 
   if (results.every(r => r.status === 'rejected')) throw results[0].reason
 
@@ -324,19 +392,20 @@ export const searchBooks = async (query) => {
     console.warn(`${SOURCES[i][0]} search failed:`, r.reason)
     failed.push(SOURCES[i][0])
   })
+  const limited = !!results[0].reason?.limited
 
-  const lists = results.map(r => r.status === 'fulfilled' ? r.value : [])
-  return { books: rankResults(mergeResults(...lists), query), failed }
+  const books = rankResults(mergeResults(...results.map(value)), query)
+  // Only complete answers are remembered, so a gap gets filled next time
+  if (!failed.length) searchCache.set(searchKey(query), books)
+  return { books, failed, limited }
 }
 
 /**
  * Fetch a single book by Google Books volume ID.
  */
 export const getBookById = async (volumeId) => {
-  const res = await fetch(`${GOOGLE_BASE}/${volumeId}`)
-  if (!res.ok) throw new Error('Books API error')
-  const data = await res.json()
-  return normalizeGoogleBook(data)
+  const key = BOOKS_API_KEY ? `?key=${BOOKS_API_KEY}` : ''
+  return normalizeGoogleBook(await googleFetch(`${GOOGLE_BASE}/${volumeId}${key}`))
 }
 
 /**
@@ -356,17 +425,15 @@ const isJunkAuthor = author =>
  * book many times (editions, audiobooks, box sets) and mixes in summaries and
  * study guides, so results are filtered and de-duplicated by title.
  */
+// An author's list barely changes, so it's remembered for a week
+const authorCache = makeCache('author', { ttl: 7 * DAY, max: 10 })
+
 export const searchByAuthor = async (author) => {
-  const key = BOOKS_API_KEY ? `&key=${BOOKS_API_KEY}` : ''
-  const fetchItems = async (q) => {
-    const res = await fetch(`${GOOGLE_BASE}?q=${encodeURIComponent(q)}&maxResults=40&printType=books${key}`)
-    if (!res.ok) {
-      const err = new Error('Books API error')
-      err.status = res.status
-      throw err
-    }
-    return (await res.json()).items || []
-  }
+  const cacheKey = fold(author)
+  const hit = authorCache.get(cacheKey)
+  if (hit) return hit
+
+  const fetchItems = async (q) => (await googleFetch(googleSearchUrl(q, 40))).items || []
 
   const wanted = author.toLowerCase()
   const seen = new Set()
@@ -387,7 +454,9 @@ export const searchByAuthor = async (author) => {
   // fall back to a plain name search — tidy() keeps only this author's books
   let books = tidy(await fetchItems(`inauthor:${author}`))
   if (books.length < 5) books = books.concat(tidy(await fetchItems(author)))
-  return books.sort((x, y) => (y.publishedDate || '').localeCompare(x.publishedDate || ''))
+  books.sort((x, y) => (y.publishedDate || '').localeCompare(x.publishedDate || ''))
+  if (books.length) authorCache.set(cacheKey, books)
+  return books
 }
 
 /** Title without subtitle/series suffix, for matching editions of the same book */
