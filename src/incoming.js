@@ -36,7 +36,14 @@ function tidy(book) {
 
 /** From the Share menu: Goodreads' share text, e.g. "Title by Author … https://…" */
 export function bookFromShare({ title = '', text = '', url = '' } = {}) {
-  const shared = [title, text].filter(Boolean).join('\n').replace(/https?:\/\/\S+/g, '').trim()
+  // The Goodreads app sends the title, plus "Check out this book on
+  // Goodreads: <title> <link>" as the text. No author.
+  const body = text
+    .replace(/https?:\/\/\S+/g, '')
+    .replace(/^\s*check out this book on goodreads:?\s*/i, '')
+    .trim()
+  const repeat = title && body.toLowerCase() === title.trim().toLowerCase()
+  const shared = [title, repeat ? '' : body].filter(Boolean).join('\n').trim()
   return { text: shared, book: tidy(parseGoodreadsText(shared)) }
 }
 
