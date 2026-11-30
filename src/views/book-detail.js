@@ -4,7 +4,7 @@ import { matchGenre } from '../genres.js'
 import { authorLinksHTML, hydrateAuthorAvatars } from '../authors.js'
 import { openAuthorPage } from './author.js'
 import { parseGoodreadsText } from '../goodreads-paste.js'
-import { findCover } from '../books-api.js'
+import { findListing } from '../books-api.js'
 
 // Cached series list for autocomplete — invalidated on every save
 let _seriesCache = null
@@ -632,18 +632,48 @@ export function openManualAdd(onDone, prefill = null) {
     const say = extra => { pasteStatus.textContent = `Filled in: ${[...filled, ...extra].join(', ')}. Check them before adding.` }
     say([])
 
-    // A cover: the page's own, else Open Library's for the ISBN, else the
-    // catalogs' listing with this title and author. One you chose stays.
-    if (coverByYou) return
-    if (found.cover) { showCover(found.cover); say(['cover']); return }
-    showCover('')
-    let url = ''
-    if (found.isbn) {
+    // Not everything came with it (Goodreads' share text has no author):
+    // take the missing parts from the catalogs' listing with this title, and
+    // say where they came from. A cover you chose stays.
+    const needCover = !coverByYou && !found.cover
+    let listing = null
+    if (found.title && (!found.author || needCover)) {
+      listing = await findListing(found.title, found.author)
+      if (pasteBox.value !== text) return   // pasted something else meanwhile
+    }
+    const borrowed = []
+    if (listing && !found.author) {
+      const fill = (id, value, label) => {
+        const el = sheet.querySelector(id)
+        if (value && !el.value) { el.value = value; borrowed.push(label) }
+      }
+      fill('#manual-author', listing.author, 'author')
+      fill('#manual-published', listing.publishedDate, 'release date')
+      fill('#manual-pages', listing.pageCount || '', 'pages')
+      // Catalog descriptions can contain HTML; the form wants plain text
+      const plain = String(listing.description || '').replace(/<br\s*\/?>|<\/p>/gi, '\n').replace(/<[^>]+>/g, '').trim()
+      fill('#manual-desc', plain, 'description')
+    }
+
+    let url = found.cover || ''
+    if (!url && needCover && found.isbn) {
       const ol = `https://covers.openlibrary.org/b/isbn/${found.isbn}-L.jpg?default=false`
       if (await imageLoads(ol)) url = ol
     }
-    if (!url && found.title) url = await findCover(found.title, found.author)
-    if (url && !coverByYou && pasteBox.value === text) { showCover(url); say(['cover']) }
+    if (!url && needCover && listing?.thumbnail) {
+      url = listing.thumbnail
+      if (borrowed.length) borrowed.push('cover')
+    }
+    if (coverByYou || pasteBox.value !== text) return
+    showCover(url)
+    const SOURCES = { google: 'Google Books', apple: 'Apple Books', openlibrary: 'Open Library' }
+    say(url && !borrowed.includes('cover') ? ['cover'] : [])
+    if (borrowed.length) {
+      // "Filled in: title. Author, pages and cover from Google Books: check it's the right book."
+      const list = borrowed.length > 1 ? `${borrowed.slice(0, -1).join(', ')} and ${borrowed.at(-1)}` : borrowed[0]
+      pasteStatus.textContent = `Filled in: ${[...filled, ...(url && !borrowed.includes('cover') ? ['cover'] : [])].join(', ')}. ` +
+        `${list[0].toUpperCase()}${list.slice(1)} from ${SOURCES[listing.source] || 'the catalogs'}: check it's the right book.`
+    }
   }
 
   // Opened from the Share menu or the bookmark: fill in straight away

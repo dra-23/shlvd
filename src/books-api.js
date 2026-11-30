@@ -401,20 +401,24 @@ export const searchBooks = async (query) => {
 }
 
 /**
- * A cover for a book known only by title and author (e.g. shared from
- * Goodreads): the catalogs' listing with the same title and author. Uses
- * searchBooks, so a repeat costs nothing. '' if none.
+ * The catalogs' listing for a book known only by its title (and maybe its
+ * author), e.g. shared from Goodreads, whose share text has no author.
+ * Same title (ignoring subtitles) and, if known, the same author surname;
+ * among those, one with a cover is preferred. Uses searchBooks, so a repeat
+ * costs nothing. null if none.
  */
-export async function findCover(title, author = '') {
-  if (!titleKey(title)) return ''
+export async function findListing(title, author = '') {
+  if (!titleKey(title)) return null
   const q = author ? `${title} by ${author}` : title
   let books = []
-  try { ({ books } = await searchBooks(q)) } catch { return '' }
-  const surname = words(String(author).split(',')[0]).at(-1) || ''
-  const hit = books.find(b => b.thumbnail &&
-    titleKey(b.title) === titleKey(title) &&
-    (!surname || words(b.author).includes(surname)))
-  return hit?.thumbnail || ''
+  try { ({ books } = await searchBooks(q)) } catch { return null }
+  const surnameOf = a => words(String(a).split(',')[0]).at(-1) || ''
+  const matches = books.filter(b => titleKey(b.title) === titleKey(title) && b.author !== 'Unknown author')
+  if (!matches.length) return null
+  // With no author given, go with the best-ranked match's author
+  const surname = surnameOf(author) || surnameOf(matches[0].author)
+  const same = matches.filter(b => words(b.author).includes(surname))
+  return same.find(b => b.thumbnail) || same[0] || null
 }
 
 /**
