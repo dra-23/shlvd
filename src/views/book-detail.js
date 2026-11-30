@@ -4,6 +4,7 @@ import { matchGenre } from '../genres.js'
 import { authorLinksHTML, hydrateAuthorAvatars } from '../authors.js'
 import { openAuthorPage } from './author.js'
 import { parseGoodreadsText } from '../goodreads-paste.js'
+import { findCover } from '../books-api.js'
 
 // Cached series list for autocomplete — invalidated on every save
 let _seriesCache = null
@@ -367,10 +368,7 @@ export function openManualAdd(onDone, prefill = null) {
         </summary>
         <div class="manual-paste-help">On the book's Goodreads page, select from the title down to the "This edition" details (or copy the whole page), then paste it here. You can also paste Goodreads' share text.</div>
         <textarea class="notes-textarea" id="manual-paste-text" placeholder="Paste the book's Goodreads details…" style="min-height:72px;"></textarea>
-        <div class="manual-paste-found">
-          <img class="manual-cover-preview" id="manual-cover-preview" alt="Cover" hidden />
-          <div class="manual-paste-status" id="manual-paste-status" aria-live="polite"></div>
-        </div>
+        <div class="manual-paste-status" id="manual-paste-status" aria-live="polite"></div>
       </details>
 
       <!-- Required fields -->
@@ -382,6 +380,21 @@ export function openManualAdd(onDone, prefill = null) {
       <div>
         <div class="sheet-section-label">Author</div>
         <input type="text" class="manual-input" id="manual-author" placeholder="Author name" autocomplete="off" />
+      </div>
+
+      <div>
+        <div class="sheet-section-label">Cover</div>
+        <div class="manual-cover">
+          <div class="manual-cover-thumb" id="manual-cover-thumb"><span class="material-symbols-rounded">image</span></div>
+          <div class="manual-cover-actions">
+            <button type="button" class="chip" id="cover-link-btn"><span class="material-symbols-rounded">link</span>Paste link</button>
+            <button type="button" class="chip" id="cover-photo-btn"><span class="material-symbols-rounded">photo_library</span>Choose photo</button>
+            <button type="button" class="chip" id="cover-remove-btn" hidden><span class="material-symbols-rounded">close</span>Remove</button>
+          </div>
+        </div>
+        <input type="url" class="manual-input" id="manual-cover-url" placeholder="Paste the cover image address…" autocomplete="off" hidden />
+        <div class="manual-cover-msg" id="manual-cover-msg" aria-live="polite"></div>
+        <input type="file" accept="image/*" id="manual-cover-file" hidden />
       </div>
 
       <div style="display:grid;grid-template-columns:1fr 1fr;gap:12px;">
@@ -519,11 +532,64 @@ export function openManualAdd(onDone, prefill = null) {
   }
   botmBtn.addEventListener('click', () => { isBOTM = !isBOTM; applyBotmUI(isBOTM) })
 
+  // ── Cover ──────────────────────────────────────────────
+  let cover = ''          // what gets saved: a web address or a shrunk photo
+  let coverByYou = false  // one you chose isn't replaced by one found automatically
+  const coverThumb = sheet.querySelector('#manual-cover-thumb')
+  const coverUrl = sheet.querySelector('#manual-cover-url')
+  const coverFile = sheet.querySelector('#manual-cover-file')
+  const coverMsg = sheet.querySelector('#manual-cover-msg')
+  const removeBtn = sheet.querySelector('#cover-remove-btn')
+
+  const showCover = (url, byYou = false) => {
+    cover = url || ''
+    coverByYou = byYou && !!cover
+    coverThumb.innerHTML = cover ? '<img alt="Cover" />' : '<span class="material-symbols-rounded">image</span>'
+    if (cover) coverThumb.querySelector('img').src = cover
+    removeBtn.hidden = !cover
+  }
+
+  sheet.querySelector('#cover-link-btn').addEventListener('click', () => {
+    coverUrl.hidden = false
+    coverUrl.focus()
+  })
+  let linkTimer = null
+  coverUrl.addEventListener('input', () => {
+    clearTimeout(linkTimer)
+    linkTimer = setTimeout(async () => {
+      const typed = coverUrl.value.trim()
+      if (!typed) { coverMsg.textContent = ''; return }
+      if (!/^https?:\/\/\S+$/i.test(typed)) { coverMsg.textContent = 'Paste a link that starts with https://'; return }
+      const url = typed.replace(/^http:\/\//i, 'https://')
+      const ok = await imageLoads(url)
+      if (coverUrl.value.trim() !== typed) return   // changed meanwhile
+      if (ok) { showCover(url, true); coverMsg.textContent = '' }
+      else coverMsg.textContent = 'That link didn\'t open as a picture. On Goodreads, long-press the cover and tap "Copy image address".'
+    }, 300)
+  })
+
+  sheet.querySelector('#cover-photo-btn').addEventListener('click', () => coverFile.click())
+  coverFile.addEventListener('change', async () => {
+    const file = coverFile.files?.[0]
+    coverFile.value = ''
+    if (!file) return
+    try {
+      showCover(await shrinkPhoto(file), true)
+      coverMsg.textContent = ''
+    } catch {
+      coverMsg.textContent = 'Couldn\'t read that picture. Try a different one.'
+    }
+  })
+
+  removeBtn.addEventListener('click', () => {
+    showCover('')
+    coverUrl.value = ''
+    coverMsg.textContent = ''
+  })
+
   // ── Fill in from Goodreads ─────────────────────────────
-  let pastedCover = ''
   const pasteBox = sheet.querySelector('#manual-paste-text')
   const pasteStatus = sheet.querySelector('#manual-paste-status')
-  const coverPreview = sheet.querySelector('#manual-cover-preview')
   let pasteTimer = null
   pasteBox.addEventListener('input', () => {
     clearTimeout(pasteTimer)
@@ -533,13 +599,6 @@ export function openManualAdd(onDone, prefill = null) {
       applyFound(parseGoodreadsText(text), text)
     }, 250)
   })
-
-  const setCover = url => {
-    pastedCover = url || ''
-    coverPreview.hidden = !pastedCover
-    if (pastedCover) coverPreview.src = pastedCover
-    else coverPreview.removeAttribute('src')
-  }
 
   // Put found details in the form. `text` is what they came from, if pasted.
   const applyFound = async (found, text = '') => {
@@ -565,7 +624,6 @@ export function openManualAdd(onDone, prefill = null) {
       genreInput.value && found.genres?.length && 'genre',
     ].filter(Boolean)
     if (!filled.length) {
-      setCover('')
       pasteStatus.textContent = /^\s*https?:\/\/\S+\s*$/.test(text)
         ? "Links can't be opened from here. Copy the text on the book's page instead."
         : "Couldn't find book details in that text."
@@ -574,19 +632,18 @@ export function openManualAdd(onDone, prefill = null) {
     const say = extra => { pasteStatus.textContent = `Filled in: ${[...filled, ...extra].join(', ')}. Check them before adding.` }
     say([])
 
-    // The page's own cover, else Open Library's for the ISBN if it has one
-    if (found.cover) { setCover(found.cover); say(['cover']); return }
-    setCover('')
+    // A cover: the page's own, else Open Library's for the ISBN, else the
+    // catalogs' listing with this title and author. One you chose stays.
+    if (coverByYou) return
+    if (found.cover) { showCover(found.cover); say(['cover']); return }
+    showCover('')
+    let url = ''
     if (found.isbn) {
-      const url = `https://covers.openlibrary.org/b/isbn/${found.isbn}-L.jpg?default=false`
-      const ok = await new Promise(resolve => {
-        const img = new Image()
-        img.onload = () => resolve(img.naturalWidth > 1)
-        img.onerror = () => resolve(false)
-        img.src = url
-      })
-      if (ok && pasteBox.value === text) { setCover(url); say(['cover']) }
+      const ol = `https://covers.openlibrary.org/b/isbn/${found.isbn}-L.jpg?default=false`
+      if (await imageLoads(ol)) url = ol
     }
+    if (!url && found.title) url = await findCover(found.title, found.author)
+    if (url && !coverByYou && pasteBox.value === text) { showCover(url); say(['cover']) }
   }
 
   // Opened from the Share menu or the bookmark: fill in straight away
@@ -627,7 +684,7 @@ export function openManualAdd(onDone, prefill = null) {
         googleBooksId: bookId,
         title,
         author,
-        thumbnail: pastedCover,
+        thumbnail: cover,
         pageCount: pages,
         shelf: selectedShelf,
         description,
@@ -903,4 +960,46 @@ function statusText(book, shelf, pct) {
 function formatReleased(value) {
   if (!/^\d{4}-\d{2}-\d{2}$/.test(value)) return value
   return formatDisplayDate(new Date(value + 'T12:00:00'))
+}
+
+/** Whether an image address loads as a real picture */
+function imageLoads(url) {
+  return new Promise(resolve => {
+    const img = new Image()
+    img.onload = () => resolve(img.naturalWidth > 1)
+    img.onerror = () => resolve(false)
+    img.src = url
+  })
+}
+
+/**
+ * A photo from the phone, shrunk to cover size (at most 400×600) and saved
+ * as a JPEG inside the book (under about 100 KB), so it needs no storage
+ * service and loads instantly.
+ */
+async function shrinkPhoto(file) {
+  const src = URL.createObjectURL(file)
+  try {
+    const img = await new Promise((resolve, reject) => {
+      const i = new Image()
+      i.onload = () => resolve(i)
+      i.onerror = reject
+      i.src = src
+    })
+    const scale = Math.min(1, 400 / img.naturalWidth, 600 / img.naturalHeight)
+    const canvas = document.createElement('canvas')
+    canvas.width = Math.max(1, Math.round(img.naturalWidth * scale))
+    canvas.height = Math.max(1, Math.round(img.naturalHeight * scale))
+    const ctx = canvas.getContext('2d')
+    ctx.fillStyle = '#fff'   // transparent PNGs get a white background, not black
+    ctx.fillRect(0, 0, canvas.width, canvas.height)
+    ctx.drawImage(img, 0, 0, canvas.width, canvas.height)
+    for (const quality of [0.85, 0.75, 0.65, 0.55, 0.45]) {
+      const data = canvas.toDataURL('image/jpeg', quality)
+      if (data.length <= 136000) return data   // ≈100 KB once decoded
+    }
+    return canvas.toDataURL('image/jpeg', 0.35)
+  } finally {
+    URL.revokeObjectURL(src)
+  }
 }

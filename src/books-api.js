@@ -401,6 +401,23 @@ export const searchBooks = async (query) => {
 }
 
 /**
+ * A cover for a book known only by title and author (e.g. shared from
+ * Goodreads): the catalogs' listing with the same title and author. Uses
+ * searchBooks, so a repeat costs nothing. '' if none.
+ */
+export async function findCover(title, author = '') {
+  if (!titleKey(title)) return ''
+  const q = author ? `${title} by ${author}` : title
+  let books = []
+  try { ({ books } = await searchBooks(q)) } catch { return '' }
+  const surname = words(String(author).split(',')[0]).at(-1) || ''
+  const hit = books.find(b => b.thumbnail &&
+    titleKey(b.title) === titleKey(title) &&
+    (!surname || words(b.author).includes(surname)))
+  return hit?.thumbnail || ''
+}
+
+/**
  * Fetch a single book by Google Books volume ID.
  */
 export const getBookById = async (volumeId) => {
