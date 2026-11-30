@@ -1658,8 +1658,19 @@ html, body {
   color: var(--md-on-surface-variant);
   margin-bottom: 10px;
 }
+.manual-paste-found { display: flex; align-items: flex-start; gap: 12px; margin-top: 8px; }
+.manual-cover-preview {
+  width: 56px;
+  aspect-ratio: 2 / 3;
+  object-fit: cover;
+  border-radius: var(--md-shape-sm);
+  box-shadow: var(--md-elevation-1);
+  flex-shrink: 0;
+}
+.manual-cover-preview[hidden] { display: none; }
+.manual-paste-help[hidden], #manual-paste-text[hidden] { display: none; }
 .manual-paste-status {
-  margin-top: 8px;
+  flex: 1;
   font-size: 0.8125rem;
   line-height: 1.35;
   color: var(--md-on-surface-variant);
@@ -4099,6 +4110,15 @@ button.pf-genre-row { cursor: pointer; }
 .settings-account-text { min-width: 0; }
 .settings-account-name { font-weight: 800; font-size: 1.0625rem; color: var(--md-on-surface); }
 .settings-account-email { font-size: 0.8125rem; color: var(--md-on-surface-variant); overflow: hidden; text-overflow: ellipsis; }
+.bookmark-help p, .bookmark-help ol { font-size: 0.875rem; line-height: 1.5; color: var(--md-on-surface-variant); margin: 0 0 10px; }
+.bookmark-help ol { padding-left: 20px; }
+.bookmark-help b { color: var(--md-on-surface); }
+.bookmark-help-section { margin-top: 18px; }
+.bookmark-help-heading { display: flex; align-items: center; gap: 8px; font-weight: 800; color: var(--md-on-surface); margin-bottom: 6px; }
+.bookmark-help-heading .material-symbols-rounded { font-size: 20px; color: var(--accent-text); }
+.bookmark-help .notes-textarea { margin-top: 10px; font-size: 0.75rem; min-height: 96px; }
+.bookmark-help-note { margin-top: 12px !important; font-size: 0.8125rem !important; }
+.bookmark-drag { color: var(--accent-text); font-weight: 700; text-decoration: underline; cursor: grab; }
 .settings-version { margin: 24px 4px 8px; text-align: center; font-size: 0.75rem; color: var(--md-on-surface-variant); }
 .settings-label { font-size: 0.75rem; font-weight: 800; color: var(--md-on-surface-variant); margin: 20px 4px 8px; letter-spacing: 0.3px; }
 .settings-group { background: var(--md-surface-container-lowest); border-radius: 20px; box-shadow: var(--md-elevation-1); overflow: hidden; }

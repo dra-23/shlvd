@@ -334,7 +334,11 @@ export function openBookDetail(book, existingShelf, onDone, extraHTML = '', onMo
 
 // ── Manual add ───────────────────────────────────────────────────────────────
 
-export function openManualAdd(onDone) {
+/**
+ * `prefill` (optional) comes from the Share menu or the Goodreads bookmark:
+ * { book: { title, author, …, cover }, text } — `text` goes in the paste box.
+ */
+export function openManualAdd(onDone, prefill = null) {
   const scrim = document.createElement('div')
   scrim.className = 'sheet-scrim'
 
@@ -363,7 +367,10 @@ export function openManualAdd(onDone) {
         </summary>
         <div class="manual-paste-help">On the book's Goodreads page, select from the title down to the "This edition" details (or copy the whole page), then paste it here. You can also paste Goodreads' share text.</div>
         <textarea class="notes-textarea" id="manual-paste-text" placeholder="Paste the book's Goodreads details…" style="min-height:72px;"></textarea>
-        <div class="manual-paste-status" id="manual-paste-status" aria-live="polite"></div>
+        <div class="manual-paste-found">
+          <img class="manual-cover-preview" id="manual-cover-preview" alt="Cover" hidden />
+          <div class="manual-paste-status" id="manual-paste-status" aria-live="polite"></div>
+        </div>
       </details>
 
       <!-- Required fields -->
@@ -516,15 +523,26 @@ export function openManualAdd(onDone) {
   let pastedCover = ''
   const pasteBox = sheet.querySelector('#manual-paste-text')
   const pasteStatus = sheet.querySelector('#manual-paste-status')
+  const coverPreview = sheet.querySelector('#manual-cover-preview')
   let pasteTimer = null
   pasteBox.addEventListener('input', () => {
     clearTimeout(pasteTimer)
-    pasteTimer = setTimeout(() => fillFromPaste(pasteBox.value), 250)
+    pasteTimer = setTimeout(() => {
+      const text = pasteBox.value
+      if (!text.trim()) { pasteStatus.textContent = ''; return }
+      applyFound(parseGoodreadsText(text), text)
+    }, 250)
   })
 
-  const fillFromPaste = async (text) => {
-    if (!text.trim()) { pasteStatus.textContent = ''; return }
-    const found = parseGoodreadsText(text)
+  const setCover = url => {
+    pastedCover = url || ''
+    coverPreview.hidden = !pastedCover
+    if (pastedCover) coverPreview.src = pastedCover
+    else coverPreview.removeAttribute('src')
+  }
+
+  // Put found details in the form. `text` is what they came from, if pasted.
+  const applyFound = async (found, text = '') => {
     const set = (id, value) => { if (value !== undefined && value !== '') sheet.querySelector(id).value = value }
     set('#manual-title', found.title)
     set('#manual-author', found.author)
@@ -547,15 +565,18 @@ export function openManualAdd(onDone) {
       genreInput.value && found.genres?.length && 'genre',
     ].filter(Boolean)
     if (!filled.length) {
+      setCover('')
       pasteStatus.textContent = /^\s*https?:\/\/\S+\s*$/.test(text)
         ? "Links can't be opened from here. Copy the text on the book's page instead."
         : "Couldn't find book details in that text."
       return
     }
-    pasteStatus.textContent = `Filled in: ${filled.join(', ')}. Check them before adding.`
+    const say = extra => { pasteStatus.textContent = `Filled in: ${[...filled, ...extra].join(', ')}. Check them before adding.` }
+    say([])
 
-    // Open Library has covers for many ISBNs; use one if it exists
-    pastedCover = ''
+    // The page's own cover, else Open Library's for the ISBN if it has one
+    if (found.cover) { setCover(found.cover); say(['cover']); return }
+    setCover('')
     if (found.isbn) {
       const url = `https://covers.openlibrary.org/b/isbn/${found.isbn}-L.jpg?default=false`
       const ok = await new Promise(resolve => {
@@ -564,11 +585,20 @@ export function openManualAdd(onDone) {
         img.onerror = () => resolve(false)
         img.src = url
       })
-      if (ok && pasteBox.value === text) {
-        pastedCover = url
-        pasteStatus.textContent = `Filled in: ${[...filled, 'cover'].join(', ')}. Check them before adding.`
-      }
+      if (ok && pasteBox.value === text) { setCover(url); say(['cover']) }
     }
+  }
+
+  // Opened from the Share menu or the bookmark: fill in straight away
+  if (prefill) {
+    sheet.querySelector('#manual-paste').open = true
+    if (prefill.text) pasteBox.value = prefill.text
+    else {
+      // From the bookmark there's nothing to paste: just show what was found
+      sheet.querySelector('.manual-paste-help').hidden = true
+      pasteBox.hidden = true
+    }
+    applyFound(prefill.book || {}, pasteBox.value)
   }
 
   // ── Save ───────────────────────────────────────────────

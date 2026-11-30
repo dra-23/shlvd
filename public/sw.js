@@ -1,4 +1,4 @@
-const CACHE = 'shlvd-v6'
+const CACHE = 'shlvd-v7'
 
 // Google Fonts responses are opaque (no-cors) but safe to cache — without
 // them the icons render as plain words when offline
@@ -47,7 +47,8 @@ self.addEventListener('fetch', e => {
           caches.open(CACHE).then(c => c.put(e.request, clone))
           return res
         })
-        .catch(() => caches.match(e.request))
+        // Offline: any page of the app (e.g. /share from the Share menu) is the app
+        .catch(() => caches.match(e.request).then(hit => hit || caches.match('/')))
     )
     return
   }
