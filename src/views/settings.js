@@ -64,6 +64,8 @@ export function openSettingsPage() {
           <span class="settings-row-text">Sign out</span>
         </button>
       </div>
+
+      <div class="settings-version">${esc(versionText())}</div>
     </div>
   `
   host.appendChild(page)
@@ -95,4 +97,13 @@ export function openSettingsPage() {
     setTimeout(() => page.remove(), 260)
   }
   backHandlerStack.push(closePage)
+}
+
+/** "Version 9b11540 · Nov 30, 2026" — the code this build was made from */
+function versionText() {
+  const info = typeof __APP_BUILD__ === 'object' ? __APP_BUILD__ : null
+  if (!info) return 'Version: development'
+  const date = new Date(info.commitDate || info.builtAt)
+  const day = isNaN(date) ? '' : date.toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' })
+  return `Version ${info.commit}${day ? ` · ${day}` : ''}`
 }
