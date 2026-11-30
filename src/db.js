@@ -204,6 +204,12 @@ export const setGenres = async (changes) => {
   }
 }
 
+/** Every book, once (served from the local copy when it's fresh) */
+export const getAllBooks = async () => {
+  const snap = await getDocs(booksCol())
+  return snap.docs.map(d => normalize(d.id, d.data()))
+}
+
 /** Real-time listener for all books (used for stats) */
 export const watchAllBooks = (callback) => {
   return onSnapshot(booksCol(), snap =>

@@ -4296,3 +4296,7 @@ span.sd-day { cursor: default; }
 
 /* Share sits just left of the close button */
 .bd-share { right: 60px; }
+
+/* ── More like this (book page) ── */
+.bd-more-like[hidden] { display: none; }
+.bd-more-like .bd-more-row { margin: 4px -16px -4px; }
