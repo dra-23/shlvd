@@ -1631,6 +1631,41 @@ html, body {
 .bd-footer .btn { width: 100%; height: 52px; font-size: 1rem; }
 
 /* ── Manual Add Inputs ───────────────────────────────── */
+.manual-paste {
+  border-radius: var(--md-shape-md, 12px);
+  background: var(--md-surface-container);
+  padding: 0 14px;
+}
+.manual-paste summary {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 48px;
+  list-style: none;
+  cursor: pointer;
+  font-weight: 700;
+  color: var(--md-on-surface);
+  -webkit-tap-highlight-color: transparent;
+}
+.manual-paste summary::-webkit-details-marker { display: none; }
+.manual-paste summary .material-symbols-rounded { font-size: 20px; color: var(--accent-text); }
+.manual-paste-chevron { margin-left: auto; transition: transform var(--md-duration-short) var(--md-motion-standard); }
+.manual-paste[open] .manual-paste-chevron { transform: rotate(180deg); }
+.manual-paste[open] { padding-bottom: 14px; }
+.manual-paste-help {
+  font-size: 0.8125rem;
+  line-height: 1.4;
+  color: var(--md-on-surface-variant);
+  margin-bottom: 10px;
+}
+.manual-paste-status {
+  margin-top: 8px;
+  font-size: 0.8125rem;
+  line-height: 1.35;
+  color: var(--md-on-surface-variant);
+}
+.manual-paste-status:empty { display: none; }
+
 .manual-input {
   width: 100%;
   height: 44px;

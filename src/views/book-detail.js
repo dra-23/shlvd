@@ -3,6 +3,7 @@ import { addBook, updateBook, removeBook, restoreBook, setBOTY, getSeriesList, g
 import { matchGenre } from '../genres.js'
 import { authorLinksHTML, hydrateAuthorAvatars } from '../authors.js'
 import { openAuthorPage } from './author.js'
+import { parseGoodreadsText } from '../goodreads-paste.js'
 
 // Cached series list for autocomplete — invalidated on every save
 let _seriesCache = null
@@ -353,6 +354,18 @@ export function openManualAdd(onDone) {
 
     <div class="sheet-body">
 
+      <!-- Fill in from text copied off a Goodreads book page -->
+      <details class="manual-paste" id="manual-paste">
+        <summary>
+          <span class="material-symbols-rounded">content_paste</span>
+          Fill in from Goodreads
+          <span class="material-symbols-rounded manual-paste-chevron">expand_more</span>
+        </summary>
+        <div class="manual-paste-help">On the book's Goodreads page, select from the title down to the "This edition" details (or copy the whole page), then paste it here. You can also paste Goodreads' share text.</div>
+        <textarea class="notes-textarea" id="manual-paste-text" placeholder="Paste the book's Goodreads details…" style="min-height:72px;"></textarea>
+        <div class="manual-paste-status" id="manual-paste-status" aria-live="polite"></div>
+      </details>
+
       <!-- Required fields -->
       <div>
         <div class="sheet-section-label">Title <span style="color:var(--md-error)">*</span></div>
@@ -499,6 +512,65 @@ export function openManualAdd(onDone) {
   }
   botmBtn.addEventListener('click', () => { isBOTM = !isBOTM; applyBotmUI(isBOTM) })
 
+  // ── Fill in from Goodreads ─────────────────────────────
+  let pastedCover = ''
+  const pasteBox = sheet.querySelector('#manual-paste-text')
+  const pasteStatus = sheet.querySelector('#manual-paste-status')
+  let pasteTimer = null
+  pasteBox.addEventListener('input', () => {
+    clearTimeout(pasteTimer)
+    pasteTimer = setTimeout(() => fillFromPaste(pasteBox.value), 250)
+  })
+
+  const fillFromPaste = async (text) => {
+    if (!text.trim()) { pasteStatus.textContent = ''; return }
+    const found = parseGoodreadsText(text)
+    const set = (id, value) => { if (value !== undefined && value !== '') sheet.querySelector(id).value = value }
+    set('#manual-title', found.title)
+    set('#manual-author', found.author)
+    set('#manual-published', found.published)
+    set('#manual-pages', found.pages)
+    set('#manual-series', found.series)
+    set('#manual-series-num', found.seriesNumber)
+    set('#manual-desc', found.description)
+    // Like Search: only a genre you already use, never a new one
+    const genreInput = sheet.querySelector('#manual-genre')
+    if (!genreInput.value && found.genres?.length) {
+      if (!_genreCache) { try { _genreCache = await getGenreList() } catch { _genreCache = [] } }
+      genreInput.value = found.genres.map(g => matchGenre(g, _genreCache)).find(Boolean) || ''
+    }
+    if (found.title) sheet.querySelector('#manual-title').classList.remove('input-error')
+
+    const filled = [
+      found.title && 'title', found.author && 'author', found.published && 'release date',
+      found.pages && 'pages', found.series && 'series', found.description && 'description',
+      genreInput.value && found.genres?.length && 'genre',
+    ].filter(Boolean)
+    if (!filled.length) {
+      pasteStatus.textContent = /^\s*https?:\/\/\S+\s*$/.test(text)
+        ? "Links can't be opened from here. Copy the text on the book's page instead."
+        : "Couldn't find book details in that text."
+      return
+    }
+    pasteStatus.textContent = `Filled in: ${filled.join(', ')}. Check them before adding.`
+
+    // Open Library has covers for many ISBNs; use one if it exists
+    pastedCover = ''
+    if (found.isbn) {
+      const url = `https://covers.openlibrary.org/b/isbn/${found.isbn}-L.jpg?default=false`
+      const ok = await new Promise(resolve => {
+        const img = new Image()
+        img.onload = () => resolve(img.naturalWidth > 1)
+        img.onerror = () => resolve(false)
+        img.src = url
+      })
+      if (ok && pasteBox.value === text) {
+        pastedCover = url
+        pasteStatus.textContent = `Filled in: ${[...filled, 'cover'].join(', ')}. Check them before adding.`
+      }
+    }
+  }
+
   // ── Save ───────────────────────────────────────────────
   sheet.querySelector('#manual-save-btn').addEventListener('click', async () => {
     const title = sheet.querySelector('#manual-title').value.trim()
@@ -525,7 +597,7 @@ export function openManualAdd(onDone) {
         googleBooksId: bookId,
         title,
         author,
-        thumbnail: '',
+        thumbnail: pastedCover,
         pageCount: pages,
         shelf: selectedShelf,
         description,
