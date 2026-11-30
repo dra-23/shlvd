@@ -6,7 +6,7 @@ import { avatarButtonHTML, wireTopBar } from './topbar.js'
 import { mountForYou } from './for-you.js'
 import { SHELF_BADGE } from './shelves.js'
 
-const SOURCE_NAMES = { google: 'Google Books', openlibrary: 'Open Library' }
+const SOURCE_NAMES = { google: 'Google Books', apple: 'Apple Books', openlibrary: 'Open Library' }
 
 export function renderSearch(container) {
   container.innerHTML = `
@@ -34,7 +34,10 @@ export function renderSearch(container) {
         ${avatarButtonHTML()}
       </div>
 
-      <div id="search-results" style="flex:1; overflow-y:auto; padding-top: 8px;"></div>
+      <div style="flex:1; position:relative; overflow:hidden;">
+        <div id="search-results" style="height:100%; overflow-y:auto; padding-top: 8px;"></div>
+        <div class="recent-searches" id="recent-searches" hidden></div>
+      </div>
 
       <div class="manual-add-footer">
         <button class="manual-add-btn" id="manual-add-btn">
@@ -50,6 +53,7 @@ export function renderSearch(container) {
   const input    = container.querySelector('#search-input')
   const clearBtn = container.querySelector('#clear-btn')
   const results  = container.querySelector('#search-results')
+  const recentEl = container.querySelector('#recent-searches')
 
   // What's on screen. `catalog` is null (nothing asked yet), 'loading',
   // 'error', 'ratelimit', or { books, failed } from searchBooks.
@@ -77,6 +81,7 @@ export function renderSearch(container) {
     results.querySelectorAll('.search-result[data-lib-id]').forEach(row => {
       row.addEventListener('click', () => {
         const book = library?.find(b => b.id === row.dataset.libId)
+        addRecentSearch(query)
         if (book) openBookDetail(book, book.shelf, null)
       })
     })
@@ -84,6 +89,7 @@ export function renderSearch(container) {
       row.addEventListener('click', () => {
         const book = catalog.books[Number(row.dataset.catIndex)]
         const saved = savedCopy(book, library)
+        addRecentSearch(query)
         // Saved books open as saved (with notes, rating…); the library
         // listener redraws the badges after an add, so no re-search is needed
         if (saved) openBookDetail(saved, saved.shelf, null)
@@ -108,16 +114,17 @@ export function renderSearch(container) {
 
   const unsubLibrary = watchAllBooks(books => { library = books; render() })
 
-  input.addEventListener('input', () => {
-    const q = input.value.trim()
+  // Show results for `q`; `now` skips the typing pause (Enter, a recent search)
+  const setQuery = (q, now = false) => {
     clearBtn.style.display = q ? 'flex' : 'none'
     clearTimeout(debounceTimer)
     searchSeq++   // drop any search still in flight
 
     query = q
+    updateRecents()
     if (!q) {
       catalog = null
-      showForYou()
+      if (!forYou) showForYou()
       return
     }
     hideForYou()
@@ -126,13 +133,54 @@ export function renderSearch(container) {
     // and a pause, to stay well inside the Books API rate limit
     catalog = q.length < 3 ? null : 'loading'
     render()
-    if (q.length >= 3) debounceTimer = setTimeout(() => runSearch(q), 900)
+    if (q.length >= 3) {
+      if (now) runSearch(q)
+      else debounceTimer = setTimeout(() => runSearch(q), 900)
+    }
+  }
+
+  input.addEventListener('input', () => setQuery(input.value.trim()))
+
+  // Search key / Enter: search now, remember it, and put the keyboard away
+  input.addEventListener('keydown', e => {
+    if (e.key !== 'Enter') return
+    e.preventDefault()
+    const q = input.value.trim()
+    if (!q) return
+    addRecentSearch(q)
+    setQuery(q, true)
+    input.blur()
   })
 
   clearBtn.addEventListener('click', () => {
     input.value = ''
-    input.dispatchEvent(new Event('input'))
+    setQuery('')
     input.focus()
+  })
+
+  // ── Recent searches: shown while the empty search bar has focus ──────────
+  const updateRecents = () => {
+    const list = getRecentSearches()
+    const show = document.activeElement === input && !input.value.trim() && list.length > 0
+    recentEl.hidden = !show
+    if (show) recentEl.innerHTML = recentSearchesHTML(list)
+  }
+  input.addEventListener('focus', updateRecents)
+  input.addEventListener('blur', updateRecents)
+
+  // Keep the keyboard up while tapping in the list (blur would close it first)
+  recentEl.addEventListener('mousedown', e => e.preventDefault())
+  recentEl.addEventListener('click', e => {
+    const remove = e.target.closest('[data-remove-recent]')
+    if (remove) { removeRecentSearch(remove.dataset.removeRecent); return updateRecents() }
+    if (e.target.closest('#clear-recents')) { clearRecentSearches(); return updateRecents() }
+    const row = e.target.closest('[data-recent]')
+    if (!row) return
+    const q = row.dataset.recent
+    addRecentSearch(q)   // most recent first
+    input.value = q
+    input.blur()
+    setQuery(q, true)
   })
 
   showForYou()
@@ -142,6 +190,49 @@ export function renderSearch(container) {
 
   // Stop the listeners when leaving the tab
   return () => { hideForYou(); unsubLibrary(); clearTimeout(debounceTimer); searchSeq++ }
+}
+
+// ── Recent searches (kept on this device) ─────────────────────────────────────
+
+const RECENTS_KEY = 'shlvd-recent-searches'
+const MAX_RECENTS = 10
+
+function getRecentSearches() {
+  try {
+    const list = JSON.parse(localStorage.getItem(RECENTS_KEY) || '[]')
+    return Array.isArray(list) ? list.filter(q => typeof q === 'string' && q) : []
+  } catch { return [] }
+}
+
+function saveRecentSearches(list) {
+  try { localStorage.setItem(RECENTS_KEY, JSON.stringify(list.slice(0, MAX_RECENTS))) } catch {}
+}
+
+/** Put `q` at the top, dropping any earlier copy (ignoring case) */
+function addRecentSearch(q) {
+  q = String(q || '').trim()
+  if (!q) return
+  saveRecentSearches([q, ...getRecentSearches().filter(r => r.toLowerCase() !== q.toLowerCase())])
+}
+
+const removeRecentSearch = q => saveRecentSearches(getRecentSearches().filter(r => r !== q))
+const clearRecentSearches = () => saveRecentSearches([])
+
+function recentSearchesHTML(list) {
+  return `
+    <div class="recent-head">
+      <span>Recent searches</span>
+      <button class="recent-clear-all" id="clear-recents">Clear all</button>
+    </div>
+    ${list.map(q => `
+      <div class="recent-row" data-recent="${esc(q)}" role="button" tabindex="-1">
+        <span class="material-symbols-rounded recent-icon">history</span>
+        <span class="recent-text">${esc(q)}</span>
+        <button class="icon-btn recent-remove" data-remove-recent="${esc(q)}" aria-label="Remove ${esc(q)}">
+          <span class="material-symbols-rounded">close</span>
+        </button>
+      </div>`).join('')}
+  `
 }
 
 // ── Your library ─────────────────────────────────────────────────────────────
@@ -205,7 +296,7 @@ function catalogSectionHTML(catalog, library, mineIds, query, mineCount) {
 
   if (!rows.length) {
     return mineCount
-      ? `${missing}<div class="search-partial-note">No other matches in Google Books or Open Library.</div>`
+      ? `${missing}<div class="search-partial-note">No other matches in Google Books, Apple Books or Open Library.</div>`
       : missing + noResultsHTML(query)
   }
   return label + rows.map(({ b, i, saved }) =>
@@ -229,7 +320,7 @@ function resultRowHTML(book, attrs = '') {
         <div class="search-result-author">${esc(book.author)}</div>
         <div style="display:flex;align-items:center;gap:6px;margin-top:4px;">
           ${book.publishedDate ? `<span class="body-small" style="color:var(--md-on-surface-variant)">${book.publishedDate.substring(0,4)}</span>` : ''}
-          ${book.source === 'openlibrary' ? `<span class="source-badge">Open Library</span>` : ''}
+          ${book.source === 'openlibrary' || book.source === 'apple' ? `<span class="source-badge">${SOURCE_NAMES[book.source]}</span>` : ''}
         </div>
       </div>
       ${badge}

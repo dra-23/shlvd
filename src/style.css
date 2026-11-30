@@ -624,6 +624,62 @@ html, body {
   text-overflow: ellipsis;
 }
 
+.recent-searches {
+  position: absolute;
+  inset: 0;
+  overflow-y: auto;
+  background: var(--md-surface);
+  padding-top: 4px;
+  z-index: 2;
+}
+.recent-searches[hidden] { display: none; }
+.recent-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 8px 8px 4px 16px;
+  font-size: 0.75rem;
+  font-weight: 800;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--md-on-surface-variant);
+}
+.recent-clear-all {
+  border: none;
+  background: transparent;
+  padding: 8px 10px;
+  border-radius: var(--md-shape-full);
+  font: inherit;
+  font-size: 0.8125rem;
+  font-weight: 700;
+  letter-spacing: 0;
+  text-transform: none;
+  color: var(--accent-text);
+  cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
+}
+.recent-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 0 4px 0 16px;
+  min-height: 48px;
+  cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
+}
+.recent-row:active { background: var(--md-surface-container); }
+.recent-icon { font-size: 20px; color: var(--md-on-surface-variant); }
+.recent-text {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--md-on-surface);
+}
+.recent-remove { width: 40px; height: 40px; }
+.recent-remove .material-symbols-rounded { font-size: 20px; }
+
 .search-section-label {
   padding: 12px 16px 4px;
   font-size: 0.75rem;
