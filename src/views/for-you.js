@@ -6,6 +6,7 @@ import { authorAvatarHTML, hydrateAuthorAvatars } from '../authors.js'
 import {
   continueSeries, moreInFinishedSeries, newFromFavouriteAuthors,
   tbrPicks, popularInGenres, similarAuthors, dismiss, getDismissed,
+  upcomingReleases, tbrComingSoon, isUpcoming,
 } from '../recommendations.js'
 import { openBookDetail } from './book-detail.js'
 import { openAuthorPage } from './author.js'
@@ -17,6 +18,7 @@ import { missingCoverAttrs } from '../cover-fix.js'
 
 const SECTIONS = [
   { id: 'series',  title: 'Continue your series',     icon: 'collections_bookmark' },
+  { id: 'upcoming', title: 'Coming soon',              icon: 'event_upcoming', note: 'Pre-orders' },
   { id: 'authors', title: 'New from authors you love', icon: 'favorite' },
   { id: 'similar', title: 'Authors you might like',    icon: 'auto_awesome', note: 'Gemini' },
   { id: 'tbr',     title: 'Pick your next read',       icon: 'bookmark', note: 'Your TBR' },
@@ -27,7 +29,7 @@ export function mountForYou(el) {
   let books = null
   let alive = true
   // Network-backed rows, kept so library changes re-render without refetching
-  const fetched = { seriesMore: null, authors: null, similar: null, genres: null }
+  const fetched = { seriesMore: null, upcoming: null, authors: null, similar: null, genres: null }
   const errors = {}
   const items = {} // section id → the items currently rendered, for click handlers
 
@@ -75,6 +77,8 @@ export function mountForYou(el) {
     const owned = books.find(x => titleKey(x.title) === titleKey(b.title))
     const action = !owned
       ? `<button class="fy-action" data-add="${sectionId}:${i}"><span class="material-symbols-rounded">add</span>TBR</button>`
+      : owned.shelf === 'want' && isUpcoming(owned.dateReleased || b.publishedDate)
+        ? `<span class="fy-action done">On TBR</span>`   // can't start a book that isn't out
       : owned.shelf === 'want'
         ? `<button class="fy-action" data-start="${sectionId}:${i}"><span class="material-symbols-rounded">play_arrow</span>Start</button>`
         : `<span class="fy-action done">${owned.shelf === 'reading' ? 'Reading' : 'On a shelf'}</span>`
@@ -173,6 +177,12 @@ export function mountForYou(el) {
     if (!books || !alive) return
     fillRow('series', notDismissed([...continueSeries(books), ...(fetched.seriesMore || [])]).slice(0, 12),
       fetched.seriesMore ? '' : null)
+    // Your own not-yet-released TBR books show straight away; announced books
+    // from the catalogs join them when they arrive
+    const yours = tbrComingSoon(books)
+    const yoursKeys = new Set(yours.map(item => titleKey(item.book.title)))
+    fillRow('upcoming', notDismissed([...yours, ...(fetched.upcoming || []).filter(item => !yoursKeys.has(titleKey(item.book.title)))]),
+      fetched.upcoming ? '' : null)
     if (fetched.authors) fillRow('authors', notDismissed(fetched.authors), '')
     fillSimilar()
     fillRow('tbr', tbrPicks(books), 'Add books to your TBR and the best fits show up here.')
@@ -187,6 +197,7 @@ export function mountForYou(el) {
       render()
     }
     await run('authors', () => newFromFavouriteAuthors(books))
+    await run('upcoming', () => upcomingReleases(books))
     await run('similar', () => similarAuthors(books))
     await run('seriesMore', () => moreInFinishedSeries(books))
     await run('genres', () => popularInGenres(books))

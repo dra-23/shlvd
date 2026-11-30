@@ -227,6 +227,28 @@ function appleFor(parsed) {
 }
 
 /**
+ * An author's ebooks on Apple Books, including announced ones up for
+ * pre-order (their release date is in the future). Only listings whose
+ * author name contains the author's surname.
+ */
+export async function searchAppleByAuthor(author) {
+  const surname = String(author).trim().split(/\s+/).at(-1)?.toLowerCase() || ''
+  const list = await fetchApple('search', { term: author, media: 'ebook', entity: 'ebook', limit: '50' })
+  return list.filter(b => b.author.toLowerCase().includes(surname))
+}
+
+/**
+ * The Open Library listing for a title and author, with a cover, or null.
+ * Used to check that a suggested book is real; Open Library has no quota.
+ */
+export async function findOnOpenLibrary(title, author) {
+  const list = await fetchOpenLibrary({ title, author })
+  const surname = String(author).trim().split(/\s+/).at(-1)?.toLowerCase() || ''
+  return list.find(b => b.thumbnail && titleKey(b.title) === titleKey(title) &&
+    b.author.toLowerCase().includes(surname)) || null
+}
+
+/**
  * Google Books, using its field filters when the query says what it is.
  * For "title by author" this is the targeted search only; searchBooks
  * retries with the query as typed if no catalog finds anything (the split

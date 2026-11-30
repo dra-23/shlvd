@@ -5,6 +5,7 @@ import { authorLinksHTML, hydrateAuthorAvatars } from '../authors.js'
 import { openAuthorPage } from './author.js'
 import { parseGoodreadsText } from '../goodreads-paste.js'
 import { findListing } from '../books-api.js'
+import { moreLikeThisHTML, mountMoreLikeThis } from './more-like-this.js'
 
 // Cached series list for autocomplete — invalidated on every save
 let _seriesCache = null
@@ -73,6 +74,9 @@ export function openBookDetail(book, existingShelf, onDone, extraHTML = '', onMo
   document.body.appendChild(sheet)
 
   if (onMounted) requestAnimationFrame(() => onMounted(sheet))
+
+  // Similar books at the bottom; tapping one opens its own page on top
+  mountMoreLikeThis(sheet, book, (b, shelf) => openBookDetail(b, shelf, null))
 
   // ── State ─────────────────────────────────────────────
   let selectedShelf = existingShelf || 'want'
@@ -952,6 +956,7 @@ function buildSheetHTML(book, existingShelf, extraHTML = '') {
         : aboutCard + readingCard + notesCard}
       ${detailsCard}
       ${recognitionCard}
+      ${moreLikeThisHTML()}
 
       ${existingShelf ? `
       <button class="btn btn-text bd-remove" id="remove-btn">

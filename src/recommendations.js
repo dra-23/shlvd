@@ -2,7 +2,7 @@
 // Network results are cached for a day per query; which books show is
 // worked out fresh from the library each time, so anything you add or
 // dismiss disappears immediately.
-import { searchByAuthor, searchGoogle, titleKey, isJunkTitle } from './books-api.js'
+import { searchByAuthor, searchGoogle, searchAppleByAuthor, findOnOpenLibrary, titleKey, isJunkTitle } from './books-api.js'
 import { splitAuthors } from './authors.js'
 import { groupSeries } from './views/shelves.js'
 
@@ -211,4 +211,150 @@ export async function similarAuthors(books) {
     .filter(s => !read.has(s.author.toLowerCase()))
     .map(s => ({ ...s, books: filterNew(s.books, books) }))
     .filter(s => s.books.length)
+}
+
+// ── 6. Coming soon from authors you love ─────────────────────────────────────
+
+const todayISO = () => {
+  const d = new Date()
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`
+}
+
+/** Whether a release date ("2027", "2027-03" or "2027-03-04…") is after today */
+export function isUpcoming(date, today = todayISO()) {
+  const d = String(date || '')
+  if (/^\d{4}-\d{2}-\d{2}/.test(d)) return d.slice(0, 10) > today
+  if (/^\d{4}-\d{2}$/.test(d)) return d > today.slice(0, 7)
+  if (/^\d{4}$/.test(d)) return d > today.slice(0, 4)
+  return false
+}
+
+/** "Out Mar 4" this year, "Out Mar 4, 2027", "Out Mar 2027" or "Out in 2027" */
+export function releaseLabel(date, now = new Date()) {
+  const d = String(date || '')
+  if (/^\d{4}-\d{2}-\d{2}/.test(d)) {
+    const when = new Date(`${d.slice(0, 10)}T12:00:00`)
+    const sameYear = when.getFullYear() === now.getFullYear()
+    return `Out ${when.toLocaleDateString('en-US', { month: 'short', day: 'numeric', ...(sameYear ? {} : { year: 'numeric' }) })}`
+  }
+  if (/^\d{4}-\d{2}$/.test(d)) {
+    return `Out ${new Date(`${d}-01T12:00:00`).toLocaleDateString('en-US', { month: 'short', year: 'numeric' })}`
+  }
+  return /^\d{4}$/.test(d) ? `Out in ${d}` : ''
+}
+
+// A date's precision: a full date beats a month beats a year
+const precision = d => (String(d).match(/-/g) || []).length
+
+// Soonest first; "2027" (some time that year) after that year's known
+// dates, and "2027-03" after that month's
+const releaseOrder = d => {
+  const [y = '9999', m = '99', day = '99'] = String(d || '').slice(0, 10).split('-')
+  return `${y}-${m}-${day}`
+}
+
+/**
+ * Announced books from favourite authors and from series being read:
+ * Apple Books (which lists pre-orders) and Google Books, soonest first.
+ */
+export async function upcomingReleases(books) {
+  const favourites = authorAffinity(books).filter(a => a.count >= 2).slice(0, 8).map(a => a.author)
+  const seriesAuthors = groupSeries(books)
+    .filter(s => s.read > 0)
+    .sort((a, b) => (b.lastRead?.getTime() ?? 0) - (a.lastRead?.getTime() ?? 0))
+    .map(s => splitAuthors(s.books[0].author)[0])
+    .filter(Boolean)
+  const authors = [...new Set([...favourites, ...seriesAuthors])].slice(0, 10)
+
+  const best = new Map()   // title → the listing with the most exact date
+  for (const author of authors) {
+    const [google, apple] = await Promise.all([
+      cached(`author:${author}`, DAY, () => searchByAuthor(author).catch(() => [])),
+      cached(`apple-author:${author}`, DAY, () => searchAppleByAuthor(author).catch(() => [])),
+    ])
+    for (const b of [...apple, ...google]) {
+      const k = titleKey(b.title)
+      if (!k || !isUpcoming(b.publishedDate) || isJunkTitle(b.title)) continue
+      const prev = best.get(k)
+      if (!prev || precision(b.publishedDate) > precision(prev.book.publishedDate) ||
+          (!prev.book.thumbnail && b.thumbnail && precision(b.publishedDate) === precision(prev.book.publishedDate))) {
+        best.set(k, { book: b, author })
+      }
+    }
+  }
+
+  const owned = new Set(books.map(b => titleKey(b.title)))
+  const dismissed = getDismissed()
+  return [...best.values()]
+    .filter(({ book }) => !owned.has(titleKey(book.title)) && !dismissed.has(titleKey(book.title)))
+    .sort((a, b) => releaseOrder(a.book.publishedDate).localeCompare(releaseOrder(b.book.publishedDate)))
+    .slice(0, 12)
+    .map(({ book, author }) => ({ book, reason: `${releaseLabel(book.publishedDate)} · ${author}`, upcoming: true }))
+}
+
+/** Books on the TBR that aren't out yet, soonest first */
+export function tbrComingSoon(books) {
+  return books
+    .filter(b => b.shelf === 'want' && isUpcoming(b.dateReleased))
+    .sort((a, b) => releaseOrder(a.dateReleased).localeCompare(releaseOrder(b.dateReleased)))
+    .map(b => ({ book: b, reason: `${releaseLabel(b.dateReleased)} · On your TBR`, upcoming: true }))
+}
+
+// ── 7. More like this (one book) ──────────────────────────────────────────────
+
+/**
+ * Books like `book`: later books in its series, more by its author, and
+ * similar books from other authors (Gemini's picks, kept only when Open
+ * Library has them, so they're real). Skips anything on a shelf.
+ * Returns [{ book, reason }], series first.
+ */
+export async function moreLikeThis(book, library) {
+  const author = splitAuthors(book.author)[0] || ''
+  const owned = new Set(library.map(b => titleKey(b.title)))
+  owned.add(titleKey(book.title))
+  const seen = new Set()
+  const out = []
+  const push = (b, reason) => {
+    const k = titleKey(b.title)
+    if (!k || owned.has(k) || seen.has(k) || isJunkTitle(b.title)) return
+    seen.add(k)
+    out.push({ book: b, reason })
+  }
+
+  // Same series: books whose title or blurb names the series
+  if (book.series && author) {
+    const results = await cached(`series:${book.series}`, DAY, () => searchGoogle(`${book.series} ${author}`).catch(() => []))
+    const seriesWord = String(book.series).toLowerCase()
+    results
+      .filter(b => b.author.toLowerCase().includes(author.toLowerCase()))
+      .filter(b => `${b.title} ${b.description}`.toLowerCase().includes(seriesWord))
+      .slice(0, 4)
+      .forEach(b => push(b, `More in ${book.series}`))
+  }
+
+  // Same author, newest first
+  if (author) {
+    const list = await cached(`author:${author}`, DAY, () => searchByAuthor(author).catch(() => []))
+    list.filter(b => b.thumbnail).slice(0, 5).forEach(b => push(b, `Also by ${author}`))
+  }
+
+  // Other authors: Gemini's suggestions, each checked on Open Library
+  const key = `similar-books:${titleKey(book.title)}|${author.toLowerCase()}`
+  const similar = await cached(key, 30 * DAY, async () => {
+    const { suggestSimilarBooks } = await import('./ai.js')
+    // Plain text: paragraph tags become spaces, inline ones (<b>) just go
+    const blurb = String(book.description || '')
+      .replace(/<\/?(p|br|div|li)\b[^>]*>/gi, ' ').replace(/<[^>]+>/g, '')
+      .replace(/\s+/g, ' ').trim().slice(0, 600)
+    const picks = await suggestSimilarBooks({ title: book.title, author: book.author, genre: book.genre || (book.categories || [])[0] || '', blurb })
+    const verified = []
+    for (const p of picks.slice(0, 8)) {
+      const found = await findOnOpenLibrary(p.title, p.author).catch(() => null)
+      if (found) verified.push({ book: found, because: p.because })
+    }
+    return verified
+  }).catch(() => [])
+  similar.forEach(s => push(s.book, s.because ? `Similar: ${s.because}` : 'Similar'))
+
+  return out
 }

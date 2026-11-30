@@ -63,3 +63,50 @@ Only suggest real authors and real book titles.`
   }
   throw lastError
 }
+
+/**
+ * Ask Gemini for books like one the reader is looking at. Only the book's
+ * title, author, genre and a short piece of its blurb are sent.
+ * Returns [{ title, author, because }].
+ */
+export async function suggestSimilarBooks({ title, author, genre, blurb }) {
+  const { getAI, getGenerativeModel, GoogleAIBackend, Schema } = await loadAI()
+  const ai = getAI(app, { backend: new GoogleAIBackend() })
+
+  const responseSchema = Schema.object({
+    properties: {
+      books: Schema.array({
+        items: Schema.object({
+          properties: { title: Schema.string(), author: Schema.string(), because: Schema.string() },
+        }),
+      }),
+    },
+  })
+
+  const prompt = `You recommend books. A reader liked this book:
+Title: ${title}
+Author: ${author}${genre ? `\nGenre: ${genre}` : ''}${blurb ? `\nAbout: ${blurb}` : ''}
+
+Suggest 8 real, published books by OTHER authors that a reader of this book would enjoy:
+similar themes, tone, setting or style. For each give:
+- title: the book's exact published title (no series name or subtitle)
+- author: the author's name as it appears on the book
+- because: a few words (max 8) on what it shares with the book above
+Only real books. Do not include books by ${author}.`
+
+  let lastError
+  for (const name of MODELS) {
+    try {
+      const model = getGenerativeModel(ai, {
+        model: name,
+        generationConfig: { responseMimeType: 'application/json', responseSchema, temperature: 0.5 },
+      }, { timeout: 45000 })
+      const result = await model.generateContent(prompt)
+      const parsed = JSON.parse(result.response.text())
+      return (parsed.books || []).filter(b => b.title && b.author)
+    } catch (err) {
+      lastError = err
+    }
+  }
+  throw lastError
+}
