@@ -27,7 +27,7 @@ const RATING_LINE = /^\d\.\d\d$|\b[\d,]+\s+ratings?|\b[\d,]+\s+reviews?\b/i
 const MORE_LINE = /^(show (more|less)|\.\.\.more|…more)$/i
 
 /** "November 10, 2026" → "2026-11-10"; a bare year stays a year */
-function toDate(text) {
+export function toDate(text) {
   const m = String(text).match(DATE_RE)
   if (m) {
     const month = String(MONTHS.indexOf(m[1].toLowerCase()) + 1).padStart(2, '0')
@@ -43,7 +43,16 @@ function splitSeries(text) {
 }
 
 /** "Loreth Anne White (Goodreads Author)" → "Loreth Anne White" */
-const cleanAuthor = a => a.replace(/\s*\((goodreads author|editor|translator|illustrator|narrator)\)/gi, '').replace(/^by\s+/i, '').trim()
+export const cleanAuthor = a => a.replace(/\s*\((goodreads author|editor|translator|illustrator|narrator)\)/gi, '').replace(/^by\s+/i, '').trim()
+
+/** "Title (Series Name, #2)" → { title, series, seriesNumber } */
+export function splitTitleSeries(raw) {
+  const title = String(raw || '').replace(/[“”"]/g, '').trim()
+  const m = title.match(/\s*\(([^()]+?),?\s*#\s*([\d.]+)\)\s*$/)
+  return m
+    ? { title: title.slice(0, m.index).trim(), series: m[1].trim(), seriesNumber: m[2] }
+    : { title, series: '', seriesNumber: '' }
+}
 
 /**
  * Pull book details out of pasted Goodreads text. Returns only what it
@@ -52,7 +61,7 @@ const cleanAuthor = a => a.replace(/\s*\((goodreads author|editor|translator|ill
  */
 export function parseGoodreadsText(text) {
   const lines = String(text || '')
-    .replace(/ /g, ' ')
+    .replace(/\u00a0/g, ' ')  // no-break spaces
     .split(/\r?\n/)
     .map(l => l.replace(/[ \t]+/g, ' ').trim())
     .filter(Boolean)
@@ -104,13 +113,9 @@ export function parseGoodreadsText(text) {
     title = head[0]
     if (head[1] && head[1].split(' ').length <= 5 && !/\d/.test(head[1])) author = head[1]
   }
-  title = title.replace(/[“”"]/g, '').trim()
-  // "Title (Series Name, #2)" carries the series too
-  const inTitle = title.match(/\s*\(([^()]+?),?\s*#\s*([\d.]+)\)\s*$/)
-  if (inTitle) {
-    title = title.slice(0, inTitle.index).trim()
-    if (!out.series) { out.series = inTitle[1].trim(); out.seriesNumber = inTitle[2] }
-  }
+  const split = splitTitleSeries(title)
+  title = split.title
+  if (split.series && !out.series) { out.series = split.series; out.seriesNumber = split.seriesNumber }
   if (title && !isLabel(title)) out.title = title
   if (author) out.author = cleanAuthor(author)
 

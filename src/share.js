@@ -204,6 +204,7 @@ export async function drawBotmCard(book, monthBooks) {
 // sent). Open Library covers allow cross-origin use directly.
 export function drawableCoverUrl(src, width = 300, big = false) {
   if (!src) return null
+  if (src.startsWith('data:')) return src   // a photo saved with the book
   const url = src.replace(/^http:/, 'https:')
   if (url.includes('covers.openlibrary.org')) return url
   const source = url.includes('books.google') && big

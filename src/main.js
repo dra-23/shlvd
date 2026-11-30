@@ -10,6 +10,8 @@ import { renderSearch, destroySearch } from './views/search.js'
 import { renderProfile, destroyProfile } from './views/profile.js'
 import { renderBotm, destroyBotm } from './views/botm.js'
 import { renderLibrary } from './views/library.js'
+import { openManualAdd } from './views/book-detail.js'
+import { takeIncomingBook } from './incoming.js'
 
 // Register service worker in production only — skip during local dev
 // so that git pull + npm run dev always shows fresh changes on refresh
@@ -135,6 +137,10 @@ function mountView(tab, el) {
 
 const app = document.getElementById('app')
 
+// A book sent from the Share menu or the Goodreads bookmark opens Add Book
+// once the app is ready (after sign-in, if needed)
+let incomingBook = takeIncomingBook()
+
 onAuthStateChanged(auth, user => {
   currentUser = user
   if (user) {
@@ -164,6 +170,12 @@ function renderShell() {
   initial.className = 'view view--active'
   activeViewDestroy = mountView(activeTab, initial)
   container.appendChild(initial)
+
+  if (incomingBook) {
+    const prefill = incomingBook
+    incomingBook = null
+    openManualAdd(() => {}, prefill)
+  }
 }
 
 // ── Bottom nav auto-hide ─────────────────────────────────────────────────────
